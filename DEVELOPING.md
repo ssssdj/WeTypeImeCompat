@@ -2,7 +2,7 @@
 
 ## 本地验证
 
-在 Windows x64 安装 .NET 10 SDK、PowerShell 7.4+。使用自己的 API 15 开发目录或按工作流下载固定版本的 [Dalamud 15.0.4.3](https://raw.githubusercontent.com/goatcorp/dalamud-distrib/def51a4c46309bc091803ca4b83df5154387699c/latest.zip)，核对工作流中的 SHA-256 后解压。需能访问 NuGet。
+在 Windows x64 安装 .NET 10 SDK、PowerShell 7.4+。使用自己的 API 15 开发目录或按工作流下载固定版本的 [Dalamud 15.0.4.3](https://raw.githubusercontent.com/goatcorp/dalamud-distrib/def51a4c46309bc091803ca4b83df5154387699c/latest.zip)，核对scripts/ci.ps1 中的 SHA-256 后解压。需能访问 NuGet。
 
 ```powershell
 $env:DALAMUD_HOME = 'D:\DalamudDev'

@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Check version, tags and releases
@@ -50,19 +50,11 @@ jobs:
           $repo = 'repos/ssssdj/DalamudPluginRepo'
           if ((gh api $repo --jq '.permissions.push') -ne 'true') { throw 'Index push access required' }
           gh api "$repo/contents/repo.json?ref=main" --silent
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
-      - name: Fetch verified Dalamud 15.0.4.3 references
-        run: |
-          $url = 'https://raw.githubusercontent.com/goatcorp/dalamud-distrib/def51a4c46309bc091803ca4b83df5154387699c/latest.zip'
-          $zip = "$env:RUNNER_TEMP/api.zip"
-          Invoke-WebRequest $url -OutFile $zip
-          if ((Get-FileHash $zip).Hash -ne 'E91CA4FC52599221DD754F54C9C965B17CA8329479047B7DA75F44082CDCEA96') { throw 'API hash mismatch' }
-          Expand-Archive $zip "$env:RUNNER_TEMP/api"
-          "DALAMUD_HOME=$env:RUNNER_TEMP/api" >> $env:GITHUB_ENV
       - name: Build, test and verify package
-        run: ./scripts/build.ps1 -Version $env:VERSION
+        run: ./scripts/ci.ps1
       - name: Create tag and publish verified asset
         env:
           GH_TOKEN: ${{ github.token }}
