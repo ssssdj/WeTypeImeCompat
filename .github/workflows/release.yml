@@ -1,0 +1,82 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Four-part version
+        type: string
+        required: true
+        default: '0.5.5.0'
+
+permissions: {}
+concurrency:
+  group: wetype-release
+  cancel-in-progress: false
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check version, tags and releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:VERSION -notmatch '^[0-9]+(\.[0-9]+){3}$') { throw 'Invalid version' }
+          $tag = "v$env:VERSION"
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          $tags = gh api "$repo/git/matching-refs/tags/$tag" --jq '.[].ref'
+          $releases = gh api "$repo/releases" --paginate --jq '.[].tag_name'
+          if (@($tags) -contains "refs/tags/$tag" -or @($releases) -contains $tag) { throw 'Already exists' }
+          foreach ($old in $releases) {
+            if ($old -match '^v[0-9]+(\.[0-9]+){3}$' -and [version]$old.Substring(1) -ge [version]$env:VERSION) {
+              throw 'Version must increase'
+            }
+          }
+      - name: Check index access
+        env:
+          GH_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (!$env:GH_TOKEN) { throw 'Configure PLUGIN_REPO_TOKEN in Settings > Secrets and variables > Actions' }
+          $repo = 'repos/ssssdj/DalamudPluginRepo'
+          if ((gh api $repo --jq '.permissions.push') -ne 'true') { throw 'Index push access required' }
+          gh api "$repo/contents/repo.json?ref=main" --silent
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Fetch verified Dalamud 15.0.4.3 references
+        run: |
+          $url = 'https://raw.githubusercontent.com/goatcorp/dalamud-distrib/def51a4c46309bc091803ca4b83df5154387699c/latest.zip'
+          $zip = "$env:RUNNER_TEMP/api.zip"
+          Invoke-WebRequest $url -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne 'E91CA4FC52599221DD754F54C9C965B17CA8329479047B7DA75F44082CDCEA96') { throw 'API hash mismatch' }
+          Expand-Archive $zip "$env:RUNNER_TEMP/api"
+          "DALAMUD_HOME=$env:RUNNER_TEMP/api" >> $env:GITHUB_ENV
+      - name: Build, test and verify package
+        run: ./scripts/build.ps1 -Version $env:VERSION
+      - name: Create tag and publish verified asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tag = "v$env:VERSION"
+          $file = "WeTypeImeCompat-$tag.zip"
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          gh api "$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$env:GITHUB_SHA" --silent
+          gh release create $tag "artifacts/$file" --verify-tag --title "WeTypeImeCompat $tag" --generate-notes
+          gh api "$repo/releases/tags/$tag" > artifacts/release.json
+          gh release download $tag --pattern $file --dir retrieved
+          if ((Get-FileHash "retrieved/$file").Hash -ne (Get-FileHash "artifacts/$file").Hash) { throw 'Asset mismatch' }
+      - name: Update index and verify main
+        env:
+          PLUGIN_REPO_TOKEN: ${{ secrets.PLUGIN_REPO_TOKEN }}
+        run: python scripts/index.py
