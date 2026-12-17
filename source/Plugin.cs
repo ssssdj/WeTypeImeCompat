@@ -31,7 +31,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private PluginConfiguration? savedConfiguration;
     private ImeMode mode;
-    private bool enabled;
+    private ImeActivation activation;
     private bool disposed, settingsVisible;
     private int windowRequest;
     private nint knownForeground, gameWindow;
@@ -48,7 +48,7 @@ public sealed class Plugin : IDalamudPlugin
     private bool saveFailed;
     private int positiveSamples, acceptedCancels, rejectedCancels, maxBytes;
     private long nextIsolationCheck;
-    private bool working, protectiveStop;
+    private bool working;
     private long nextRestore, nextSnapshot;
     private int detachCount, restoreCount;
     private FrameTiming? timing;
@@ -69,14 +69,17 @@ public sealed class Plugin : IDalamudPlugin
         var loaded = LoadConfiguration();
         scope = ScopeSettings.Load(loaded);
         savedConfiguration = saveFailed ? null : loaded;
-        (mode, enabled) = PluginConfiguration.Read(loaded);
-        if (!enabled)
+        var preference = PluginConfiguration.Read(loaded);
+        mode = preference.Mode;
+        activation = new(preference.Enabled);
+        if (!activation.Enabled)
             state = "已停用";
         snapshot = ReadSettings();
         settingsWindow = new SettingsWindow(() => Volatile.Read(ref snapshot),
-            selected => Queue(() => ApplySettings(selected, enabled)),
+            selected => Queue(() => ApplySettings(selected)),
             value => Queue(() => ApplySettings(mode, value)),
             value => Queue(() => ChangeScope(scope with { Scope = value })),
+            () => Queue(RefreshDisplayedProfile),
             (id, add) => Queue(() => EditSelection(id, add)),
             seconds => Queue(() => StartTiming(seconds)),
             () => Queue(() => StopTiming("已停止采样。")));
@@ -93,7 +96,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenConfigUi += OpenSettings;
         framework.Update += OnFrame;
-        log.Information($"WeTypeImeCompat {typeof(Plugin).Assembly.GetName().Version} ready. Mode={mode} Enabled={enabled} LoadReason={loadReason}");
+        log.Information($"WeTypeImeCompat {typeof(Plugin).Assembly.GetName().Version} ready. Mode={mode} Enabled={activation.Enabled} LoadReason={loadReason}");
     }
 
     private PluginConfiguration? LoadConfiguration() =>
@@ -166,6 +169,25 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
+    private void RefreshDisplayedProfile()
+    {
+        try
+        {
+            var kind = profile.Read(out var id);
+            displayedId = id;
+            displayedName = kind == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
+            selectedNames ??= scope.Selected.Select(ProfileReader.Describe).ToArray();
+            scopeNotice = "";
+        }
+        catch (Exception ex)
+        {
+            displayedId = default;
+            displayedName = "查询失败，请重试";
+            log.Warning(ex, "Could not query the current input method for settings.");
+        }
+        PublishSettings();
+    }
+
     private void EditSelection(ImeId id, bool add)
     {
         if (mode != ImeMode.Isolate || scope.Scope != ImeScope.Selected || !id.Valid)
@@ -175,7 +197,7 @@ public sealed class Plugin : IDalamudPlugin
             profile.Read(out var current);
             if (current != id)
             {
-                scopeNotice = "输入法已切换，请确认当前输入法后重新添加。";
+                scopeNotice = "输入法已切换，请先刷新当前输入法再添加。";
                 PublishSettings();
                 return;
             }
@@ -200,24 +222,25 @@ public sealed class Plugin : IDalamudPlugin
             scopeNotice = "";
             selectedNames = scope.Selected.Select(ProfileReader.Describe).ToArray();
             nextProfile = nextIsolationCheck = 0;
-            state = enabled ? "等待焦点检测" : "已停用";
+            state = activation.Enabled ? "等待焦点检测" : "已停用";
         }
-        // Changing scope alone must not turn a temporary protection stop into a saved preference.
-        SaveSettings(protectiveStop ? PluginConfiguration.Read(savedConfiguration).Enabled : enabled);
+        SaveSettings();
         PublishSettings();
     }
 
-    private void ApplySettings(ImeMode selected, bool newEnabled)
+    private void ApplySettings(ImeMode selected, bool? request = null)
     {
-        if (protectiveStop && !newEnabled && selected == mode && association.Window == 0)
-            state = "已停用";
-        if (selected != mode || newEnabled != enabled || (!newEnabled && association.Window != 0))
+        var updated = activation.Apply(request);
+        if (selected != mode || updated != activation || (!updated.Enabled && association.Window != 0))
         {
             StopTiming("设置已变化，本轮采样已停止。");
             if (!RestoreAssociation(force: true))
             {
-                if (!newEnabled)
+                if (request == false)
+                {
+                    activation = updated;
                     SaveSettings();
+                }
                 PublishSettings();
                 return;
             }
@@ -228,21 +251,20 @@ public sealed class Plugin : IDalamudPlugin
                 detachCount = restoreCount = 0;
             }
             mode = selected;
-            enabled = newEnabled;
-            state = enabled ? "等待焦点检测" : "已停用";
+            activation = updated;
+            state = activation.Enabled ? "等待焦点检测" : "已停用";
             nextIsolationCheck = 0;
             idleSince = -1;
             nextProfile = nextSample = 0;
         }
 
-        protectiveStop = false;
         SaveSettings();
         PublishSettings();
     }
 
-    private void SaveSettings(bool? enabledPreference = null)
+    private void SaveSettings()
     {
-        var updated = PluginConfiguration.Create(mode, enabledPreference ?? enabled, scope);
+        var updated = PluginConfiguration.Create(mode, activation.Requested, scope);
         if (savedConfiguration?.Version == updated.Version
             && savedConfiguration.Mode == updated.Mode && savedConfiguration.Enabled == updated.Enabled
             && savedConfiguration.Scope == updated.Scope
@@ -289,7 +311,7 @@ public sealed class Plugin : IDalamudPlugin
             chat.Print("已有采样正在进行。", ChatTag);
             return;
         }
-        if (association.Window != 0 && !enabled)
+        if (association.Window != 0 && !activation.Enabled)
         {
             chat.Print("请等原关联恢复后再开始采样。", ChatTag);
             return;
@@ -305,7 +327,7 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         timing = new FrameTiming(window, seconds);
-        var label = enabled ? mode.ToString() : "停用对照";
+        var label = activation.Enabled ? mode.ToString() : "停用对照";
         timingNotice = $"{label} 将在约 5 秒后开始采样，持续 {seconds} 秒。";
         Interlocked.Exchange(ref windowRequest, -1);
         chat.Print($"{timingNotice} 关闭聊天，固定镜头，面向墙角长按 W 至结束。", ChatTag);
@@ -332,15 +354,14 @@ public sealed class Plugin : IDalamudPlugin
         var start = capture != null ? Stopwatch.GetTimestamp() : 0;
         try
         {
-            if (enabled)
+            if (activation.Enabled)
                 UpdateIme();
             else if (association.Window != 0)
                 RestoreAssociation();
         }
         catch (Exception exception)
         {
-            protectiveStop = true;
-            enabled = false;
+            activation = activation.Stop();
             state = "调用失败，已停用";
             log.Error(exception, "WeTypeImeCompat compatibility mode stopped.");
             RestoreAssociation(force: true);
@@ -356,14 +377,6 @@ public sealed class Plugin : IDalamudPlugin
             if (now >= nextSnapshot)
             {
                 nextSnapshot = now + 200;
-                // Keep the selector live even when ImGui captures input or compatibility is off.
-                var kind = profile.Read(out var id);
-                if (displayedId != id || !id.Valid)
-                {
-                    displayedId = id;
-                    displayedName = kind == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
-                }
-                selectedNames ??= scope.Selected.Select(ProfileReader.Describe).ToArray();
                 PublishSettings();
             }
         }
@@ -393,8 +406,8 @@ public sealed class Plugin : IDalamudPlugin
             PublishSettings();
             return;
         }
-        var label = enabled ? mode.ToString() : "停用对照";
-        if (!enabled)
+        var label = activation.Enabled ? mode.ToString() : "停用对照";
+        if (!activation.Enabled)
             offTiming = result;
         else if (mode == ImeMode.Isolate)
             isolateTiming = result;
@@ -411,8 +424,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PublishSettings() => Volatile.Write(ref snapshot, ReadSettings());
 
-    private SettingsSnapshot ReadSettings() => new(mode, enabled, state, scope, displayedId,
-        displayedName, selectedNames ?? [], scopeNotice, saveFailed, protectiveStop,
+    private SettingsSnapshot ReadSettings() => new(mode, activation.Enabled, state, scope, displayedId,
+        displayedName, selectedNames ?? [], scopeNotice, saveFailed, activation.Suspended && activation.Requested,
         positiveSamples, maxBytes, acceptedCancels, rejectedCancels, detachCount, restoreCount,
         association.Window != 0, timing != null, timingNotice, isolateTiming, cancelTiming, offTiming);
 
@@ -469,7 +482,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private bool CanCancel()
     {
-        if (!enabled || disposed || !client.IsLoggedIn || profile.Read() != ProfileKind.WeType
+        if (!activation.Enabled || disposed || !client.IsLoggedIn || profile.Read() != ProfileKind.WeType
             || NativeIme.GetForegroundWindow() != gameWindow || NativeIme.GetFocus() != gameWindow)
         {
             nextProfile = 0;
@@ -520,7 +533,7 @@ public sealed class Plugin : IDalamudPlugin
             return;
 
         // The actual TIP can change even if the keyboard layout stays the same.
-        if (now >= nextProfile)
+        if (ScopeSettings.NeedsProfileCheck(now, nextProfile, nextIsolationCheck, isolationAllowed))
         {
             profile.Read(out var current);
             nextProfile = now + 100;
@@ -571,8 +584,7 @@ public sealed class Plugin : IDalamudPlugin
                 state = "游戏窗口原本无 IMM 关联";
                 break;
             case DetachResult.Failed:
-                protectiveStop = true;
-                enabled = false;
+                activation = activation.Stop();
                 state = "解除 IMM 关联失败，已停用";
                 log.Warning("WeTypeImeCompat could not detach the window's IMM association.");
                 RestoreAssociation(force: true);
@@ -628,8 +640,7 @@ public sealed class Plugin : IDalamudPlugin
             if (nextRestore == 0)
                 log.Warning("WeTypeImeCompat could not restore the IMM association. Will retry on the window thread.");
             nextRestore = now + 100;
-            protectiveStop = true;
-            enabled = false;
+            activation = activation.Stop();
             state = "已停用，正在重试恢复 IMM 关联";
             StopTiming("IMM 关联待恢复，本轮采样作废。");
             return false;

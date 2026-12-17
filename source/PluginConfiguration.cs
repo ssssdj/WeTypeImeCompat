@@ -6,6 +6,14 @@ namespace WeTypeImeCompat;
 
 internal enum ImeMode { Isolate, Cancel }
 
+// A runtime stop suspends processing without changing the user's saved switch.
+internal readonly record struct ImeActivation(bool Requested, bool Suspended = false)
+{
+    internal bool Enabled => Requested && !Suspended;
+    internal ImeActivation Apply(bool? request) => request.HasValue ? new(request.Value) : this;
+    internal ImeActivation Stop() => this with { Suspended = true };
+}
+
 internal enum ImeScope { WeType, Selected, All }
 
 internal sealed record ScopeSettings(ImeScope Scope, ImeId[] Selected)
@@ -23,6 +31,10 @@ internal sealed record ScopeSettings(ImeScope Scope, ImeId[] Selected)
             .Where(id => id.Valid).Distinct().ToArray();
         return new(scope, selected);
     }
+
+    // Never re-detach a newly associated context based only on a cached allow decision.
+    internal static bool NeedsProfileCheck(long now, long nextProfile, long nextIsolationCheck, bool allowed)
+        => now >= nextProfile || (allowed && now >= nextIsolationCheck);
 
     internal bool Allows(ImeMode mode, ImeId id)
     {

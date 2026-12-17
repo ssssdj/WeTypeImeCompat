@@ -58,9 +58,32 @@ internal static class ImeTests
         Console.WriteLine("Scope and settings tests passed");
     }
 
+    private static void TestActivationAndRecheck()
+    {
+        var stopped = new ImeActivation(true).Stop();
+        var changedMode = stopped.Apply(null);
+        var saved = PluginConfiguration.Create(ImeMode.Cancel, changedMode.Requested, ScopeSettings.Load(null));
+        if (changedMode.Enabled || !changedMode.Suspended || !saved.Enabled || saved.Mode != "cancel")
+            throw new Exception("Mode change persisted a temporary stop");
+        if (!stopped.Apply(true).Enabled || stopped.Apply(false).Requested || stopped.Apply(false).Suspended)
+            throw new Exception("Explicit on/off must override a temporary stop");
+        if (new ImeActivation(false).Apply(null).Requested)
+            throw new Exception("Changing mode while disabled");
+
+        // A replacement context appears just before the 1 s check. The last profile
+        // check at 990 ms is not due until 1090 ms, but must not authorize a detach.
+        if (!ScopeSettings.NeedsProfileCheck(1006, 1090, 1000, true)
+            || ScopeSettings.NeedsProfileCheck(999, 1090, 1000, true)
+            || ScopeSettings.NeedsProfileCheck(1006, 1090, 0, false)
+            || !ScopeSettings.NeedsProfileCheck(1090, 1090, 0, false))
+            throw new Exception("Isolation recheck or idle throttle");
+        Console.WriteLine("Temporary stop and isolation recheck tests passed");
+    }
+
     internal static void Run()
     {
         TestScope();
+        TestActivationAndRecheck();
         var ime = new FakeIme();
         var link = new WindowImeAssociation(ime);
         if (link.Detach(1) != DetachResult.MissingContext) throw new Exception("Missing context");

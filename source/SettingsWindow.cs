@@ -17,19 +17,21 @@ internal sealed class SettingsWindow : Window
     private readonly Action<ImeMode> setMode;
     private readonly Action<bool> setEnabled;
     private readonly Action<ImeScope> setScope;
+    private readonly Action refreshProfile;
     private readonly Action<ImeId, bool> editSelection;
     private readonly Action<int> startTiming;
     private readonly Action stopTiming;
     private int duration = 20;
 
     internal SettingsWindow(Func<SettingsSnapshot> getSettings, Action<ImeMode> setMode, Action<bool> setEnabled,
-        Action<ImeScope> setScope, Action<ImeId, bool> editSelection, Action<int> startTiming, Action stopTiming)
+        Action<ImeScope> setScope, Action refreshProfile, Action<ImeId, bool> editSelection, Action<int> startTiming, Action stopTiming)
         : base("WeType IME Compat · 设置###WeTypeImeCompatSettings")
     {
         this.getSettings = getSettings;
         this.setMode = setMode;
         this.setEnabled = setEnabled;
         this.setScope = setScope;
+        this.refreshProfile = refreshProfile;
         this.editSelection = editSelection;
         this.startTiming = startTiming;
         this.stopTiming = stopTiming;
@@ -41,6 +43,8 @@ internal sealed class SettingsWindow : Window
             MaximumSize = new Vector2(float.MaxValue, float.MaxValue),
         };
     }
+
+    public override void OnOpen() => refreshProfile();
 
     public override void Draw()
     {
@@ -64,8 +68,11 @@ internal sealed class SettingsWindow : Window
             : "保留输入法关联，没有文本焦点时约每 40 毫秒检查一次，发现拼音就请求取消。适合首键异常时使用，长按时开销较高，拼音可能短暂出现。");
         ImGui.Spacing();
         ImGui.Separator();
+        if (ImGui.Button("刷新当前输入法"))
+            refreshProfile();
+        ImGui.SameLine();
+        ImGui.TextWrapped($"上次查询：{settings.CurrentName}");
         DrawScope(settings);
-        ImGui.TextWrapped($"当前输入法：{settings.CurrentName}");
         ImGui.TextWrapped($"当前状态：{settings.State}");
         if (settings.ProtectiveStop)
             ImGui.TextWrapped("异常保护已临时停用兼容，未更改已保存的开关。可用 /wetypeime off 保存停用状态。");
@@ -113,7 +120,7 @@ internal sealed class SettingsWindow : Window
         if (scope.Scope == ImeScope.All)
             ImGui.TextWrapped("适用于可识别的 TSF 输入法。若输入异常，请切回仅微信输入法。");
         if (scope.Scope != ImeScope.Selected) return;
-        ImGui.TextWrapped("切换到目标输入法后点击添加。只处理列表中的输入法，空列表不生效。");
+        ImGui.TextWrapped("切换输入法后，请先刷新再添加。只处理列表中的输入法，空列表不生效。");
         if (!settings.CurrentId.Valid)
             ImGui.TextDisabled("当前没有可添加的输入法");
         else if (Array.IndexOf(scope.Selected, settings.CurrentId) >= 0)
@@ -163,7 +170,7 @@ internal sealed class SettingsWindow : Window
         {
             ImGui.TextWrapped("用相同画面和时长分别测试 Isolate、Cancel 和停用对照，每组建议重复 2–3 次。取消勾选顶部开关即可测停用对照。表格保留本次加载中各组的最新结果。");
             ImGui.TextWrapped("采样时长 / 样本数显示实际测了多久，以及记录了多少次游戏框架更新间隔。");
-            ImGui.TextWrapped("兼容工作帧表示隔离生效或 Cancel 检测已启用的帧。比例偏低时请确认微信输入法和焦点后重测。");
+            ImGui.TextWrapped("兼容工作帧表示隔离生效或 Cancel 检测已启用的帧。比例偏低时请确认输入法、适用范围和焦点后重测。");
             ImGui.TextWrapped("更新 P99 表示约 99% 的游戏框架更新间隔不超过这个值。更新最大值表示本轮最慢的一次更新间隔。两项都以毫秒计。");
             ImGui.TextWrapped("达到 25 / 33.33 ms 的次数用于比较尖峰。达到 33.33 ms 的样本也会计入 25 ms 那一行。");
             ImGui.TextWrapped("插件 P99 和插件最大值分别表示兼容逻辑单次耗时的第 99 百分位和最大值，单位是毫秒。");
