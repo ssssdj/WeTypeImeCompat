@@ -13,8 +13,11 @@ internal sealed unsafe class ProfileReader : IDisposable
     private static readonly Guid ProfileManagerInterface = new("71C6E74C-0F28-11D8-A82A-00065B84435C");
     private nint manager;
 
-    internal ProfileKind Read()
+    internal ProfileKind Read() => Read(out _, out _);
+
+    internal ProfileKind Read(out Guid classId, out Guid profileId)
     {
+        classId = profileId = Guid.Empty;
         if (manager == 0)
         {
             if (TF_CreateInputProcessorProfiles(out var profiles) < 0 || profiles == 0)
@@ -35,6 +38,8 @@ internal sealed unsafe class ProfileReader : IDisposable
         InputProfile active = default;
         if (getActiveProfile(manager, &category, &active) != 0)
             return ProfileKind.Unknown;
+        classId = active.Class;
+        profileId = active.Profile;
         return active.Class == WeTypeClass && active.Profile == WeTypeProfile
             ? ProfileKind.WeType : ProfileKind.Other;
     }
@@ -64,7 +69,23 @@ internal sealed unsafe class ProfileReader : IDisposable
 
 internal enum DetachResult { Detached, MissingContext, Failed }
 
-internal sealed class WindowImeAssociation
+internal interface IWindowIme
+{
+    uint Owner(nint window, out uint process);
+    uint CurrentThread();
+    nint Context(nint window);
+    bool Associate(nint window, nint context);
+}
+
+internal sealed class WindowsIme : IWindowIme
+{
+    public uint Owner(nint window, out uint process) => NativeIme.GetWindowThreadProcessId(window, out process);
+    public uint CurrentThread() => NativeIme.GetCurrentThreadId();
+    public nint Context(nint window) => NativeIme.Context(window);
+    public bool Associate(nint window, nint context) => NativeIme.ImmAssociateContextEx(window, context, 0);
+}
+
+internal sealed class WindowImeAssociation(IWindowIme ime)
 {
     internal nint Window { get; private set; }
     private nint original;
@@ -72,43 +93,67 @@ internal sealed class WindowImeAssociation
 
     internal DetachResult Detach(nint window)
     {
-        var thread = NativeIme.GetWindowThreadProcessId(window, out var process);
-        if (Window != 0 || thread == 0 || thread != NativeIme.GetCurrentThreadId()
+        var thread = ime.Owner(window, out var process);
+        if (Window != 0 || thread == 0 || thread != ime.CurrentThread()
             || process != (uint)Environment.ProcessId)
             return DetachResult.Failed;
 
-        var context = NativeIme.Context(window);
+        var context = ime.Context(window);
         if (context == 0)
             return DetachResult.MissingContext;
-        if (!NativeIme.ImmAssociateContextEx(window, 0, 0))
+        if (!ime.Associate(window, 0))
             return DetachResult.Failed;
 
         // Keep the original as soon as Windows reports a change, even if verification fails.
         Window = window;
         original = context;
         owner = thread;
-        return NativeIme.Context(window) == 0 ? DetachResult.Detached : DetachResult.Failed;
+        return ime.Context(window) == 0 ? DetachResult.Detached : DetachResult.Failed;
     }
 
-    internal bool Restore()
+    // A replacement belongs to the game. Never restore our stale handle over it.
+    internal bool StillDetached()
+    {
+        if (Window == 0)
+            return false;
+        if (ime.Context(Window) == 0)
+            return true;
+        Forget();
+        return false;
+    }
+
+    private void Forget()
+    {
+        Window = original = 0;
+        owner = 0;
+    }
+
+    internal bool Restore(int attempts = 1)
+    {
+        for (var i = 0; i < attempts; i++)
+            if (TryRestore())
+                return true;
+        return false;
+    }
+
+    private bool TryRestore()
     {
         if (Window == 0)
             return true;
 
-        var thread = NativeIme.GetWindowThreadProcessId(Window, out var process);
+        var thread = ime.Owner(Window, out var process);
         if (thread == owner && process == (uint)Environment.ProcessId)
         {
-            if (thread != NativeIme.GetCurrentThreadId())
+            if (thread != ime.CurrentThread())
                 return false;
 
             // Leave any association the game has already restored or replaced in place.
-            if (NativeIme.Context(Window) == 0
-                && (!NativeIme.ImmAssociateContextEx(Window, original, 0) || NativeIme.Context(Window) != original))
+            if (ime.Context(Window) == 0
+                && (!ime.Associate(Window, original) || ime.Context(Window) != original))
                 return false;
         }
 
-        Window = original = 0;
-        owner = 0;
+        Forget();
         return true;
     }
 }
@@ -127,17 +172,20 @@ internal static class NativeIme
         return context;
     }
 
+    internal static bool ShouldCancel(int bytes, Func<bool>? canCancel) =>
+        bytes > 0 && canCancel != null && canCancel();
+
     // A zero-size query returns the size only. Never allocate a buffer for user input.
-    internal static int ReadComposition(nint window, bool cancel, out bool cancelled)
+    internal static int ReadComposition(nint window, Func<bool>? canCancel, out bool? cancelled)
     {
-        cancelled = false;
+        cancelled = null;
         var context = ImmGetContext(window);
         if (context == 0)
             return -1;
         try
         {
             var bytes = ImmGetCompositionStringW(context, CompositionString, 0, 0);
-            if (cancel && bytes > 0)
+            if (ShouldCancel(bytes, canCancel))
                 cancelled = ImmNotifyIME(context, NotifyComposition, CancelComposition, 0);
             return bytes;
         }

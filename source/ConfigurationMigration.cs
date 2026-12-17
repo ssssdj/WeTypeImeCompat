@@ -7,7 +7,7 @@ namespace WeTypeImeCompat;
 internal static class ConfigurationMigration
 {
     internal static PluginConfiguration? Load(FileInfo current, Func<PluginConfiguration?> read,
-        Action<PluginConfiguration> save, Action<string> info, Action<Exception> error)
+        Action<PluginConfiguration> save, Action<string> info, Action<Exception> error, Action<Exception> saveError)
     {
         try
         {
@@ -39,7 +39,15 @@ internal static class ConfigurationMigration
             if (File.Exists(current.FullName))
                 return read();
 
-            save(migrated);
+            try
+            {
+                save(migrated);
+            }
+            catch (Exception ex)
+            {
+                saveError(ex);
+                return migrated;
+            }
             info("WeTypeImeCompat imported WeTypeGameInput settings.");
             return migrated;
         }

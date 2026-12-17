@@ -12,7 +12,7 @@ internal sealed class FrameTiming
     private readonly long[] intervals;
     private readonly long[] updateCosts;
     private long previousFrame;
-    private int count;
+    private int count, active;
 
     internal FrameTiming(nint window, int seconds)
     {
@@ -25,7 +25,7 @@ internal sealed class FrameTiming
 
     internal nint Window { get; }
 
-    internal bool AddFrame(long frame, long updateCost)
+    internal bool AddFrame(long frame, long updateCost, bool working)
     {
         if (frame < startTime)
             return false;
@@ -33,6 +33,7 @@ internal sealed class FrameTiming
         {
             intervals[count] = frame - previousFrame;
             updateCosts[count] = updateCost;
+            if (working) active++;
             count++;
         }
         previousFrame = frame;
@@ -56,7 +57,7 @@ internal sealed class FrameTiming
         Array.Sort(intervals, 0, count);
         Array.Sort(updateCosts, 0, count);
         var duration = (previousFrame - startTime) * MillisecondsPerTick / 1000;
-        return new TimingResult(duration, count, count == intervals.Length,
+        return new TimingResult(duration, count, active, count == intervals.Length,
             Percentile(intervals, 0.50), Percentile(intervals, 0.95),
             Percentile(intervals, 0.99), Percentile(intervals, 1),
             spikes, slowFrames, Percentile(updateCosts, 0.99), Percentile(updateCosts, 1));
@@ -66,9 +67,9 @@ internal sealed class FrameTiming
         => values[(int)Math.Ceiling(count * percentile) - 1] * MillisecondsPerTick;
 }
 
-internal sealed record TimingResult(double Duration, int Count, bool BufferFull, double P50, double P95,
+internal sealed record TimingResult(double Duration, int Count, int Active, bool BufferFull, double P50, double P95,
     double P99, double Max, int Spikes, int SlowFrames, double UpdateP99, double UpdateMax)
 {
     internal string Format() => string.Create(CultureInfo.InvariantCulture,
-        $"{(BufferFull ? "缓冲区已满" : "完成")} · {Duration:F1} s / {Count} 帧 · 更新间隔 ms p50/p95/p99/最大 {P50:F2}/{P95:F2}/{P99:F2}/{Max:F2} · ≥25/≥33.33 ms {Spikes}/{SlowFrames} · 插件更新耗时 ms p99/最大 {UpdateP99:F3}/{UpdateMax:F3}");
+        $"{(BufferFull ? "缓冲区已满" : "完成")} · {Duration:F1} s / {Count} 帧 · 兼容工作 {Active} 帧 · 更新间隔 ms p50/p95/p99/最大 {P50:F2}/{P95:F2}/{P99:F2}/{Max:F2} · ≥25/≥33.33 ms {Spikes}/{SlowFrames} · 插件更新耗时 ms p99/最大 {UpdateP99:F3}/{UpdateMax:F3}");
 }

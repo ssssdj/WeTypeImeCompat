@@ -11,7 +11,7 @@ dotnet build source -c Release --no-restore
 ./scripts/build.ps1
 ```
 
-脚本会再次构建、运行独立迁移测试，并检查 Packager 生成的 latest.zip、DLL 架构、版本和 Manifest，校验后复制到 artifacts。SDK 自带 Packager，宿主依赖不随包分发。参考 [API 15](https://dalamud.dev/versions/v15/) 和 [项目布局](https://dalamud.dev/plugin-development/project-layout/)。
+脚本会再次构建、运行配置迁移、模拟 IMM 关联、取消条件与采样统计测试，并检查 Packager 生成的 latest.zip、DLL 架构、版本和 Manifest，校验后复制到 artifacts。SDK 自带 Packager，宿主依赖不随包分发。参考 [API 15](https://dalamud.dev/versions/v15/) 和 [项目布局](https://dalamud.dev/plugin-development/project-layout/)。
 
 在本地插件中加载 source/bin/Release/WeTypeImeCompat.dll，分别复测两种模式、停用、切出游戏、聊天、宏编辑、输入法切换和卸载后的关联恢复。单元测试使用宿主接口替身，不能代替游戏内复测。
 

@@ -2,10 +2,11 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../source/PluginConfiguration.cs;../source/ConfigurationMigration.cs" />
+    <Compile Include="../source/PluginConfiguration.cs;../source/ConfigurationMigration.cs;../source/NativeIme.cs;../source/FrameTiming.cs" />
   </ItemGroup>
 </Project>

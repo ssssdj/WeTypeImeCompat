@@ -13,14 +13,14 @@ try
             if (fail) throw new IOException();
             writes++;
             File.WriteAllText(current.FullName, JsonSerializer.Serialize(value));
-        }, Console.WriteLine, _ => errors++);
+        }, Console.WriteLine, _ => errors++, _ => errors++);
 
     if (Run() != null || errors != 0) throw new Exception("No legacy file");
     File.WriteAllText(old, "{");
     if (Run() != null || errors != 1) throw new Exception("Malformed JSON");
     const string legacy = """{"$type":"WeTypeGameInput.PluginConfiguration, WeTypeGameInput","Mode":"cancel","Enabled":false}""";
     File.WriteAllText(old, legacy);
-    if (Run(true) != null || errors != 2) throw new Exception("Save failure");
+    if (PluginConfiguration.Read(Run(true)) != (ImeMode.Cancel, false) || errors != 2 || File.Exists(current.FullName)) throw new Exception("Save failure");
     if (Run() is not {Version: 2, Mode: "cancel", Enabled: false} || File.ReadAllText(old) != legacy)
         throw new Exception("Import");
     var saved = File.ReadAllText(current.FullName);
@@ -31,6 +31,7 @@ try
     if (PluginConfiguration.Read(Run()) != (ImeMode.Isolate, true)) throw new Exception("Defaults");
     if (PluginConfiguration.Read(new() { Mode = "observe" }).Enabled) throw new Exception("Legacy mode");
     Console.WriteLine("Migration tests passed");
+    ImeTests.Run();
 }
 finally
 {

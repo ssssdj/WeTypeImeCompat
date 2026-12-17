@@ -5,7 +5,7 @@ using Dalamud.Interface.Windowing;
 
 namespace WeTypeImeCompat;
 
-internal sealed record SettingsSnapshot(ImeMode Mode, bool Enabled, string State, ProfileKind Profile, bool SaveFailed,
+internal sealed record SettingsSnapshot(ImeMode Mode, bool Enabled, string State, ProfileKind Profile, bool SaveFailed, bool ProtectiveStop,
     int PositiveSamples, int MaxBytes, int AcceptedCancels, int RejectedCancels, int Detaches, int Restores,
     bool HoldsAssociation, bool Measuring, string TimingNotice,
     TimingResult? IsolateTiming, TimingResult? CancelTiming, TimingResult? OffTiming);
@@ -54,6 +54,8 @@ internal sealed class SettingsWindow : Window
         ImGui.TextWrapped(settings.Mode == ImeMode.Isolate
             ? "没有文本焦点时临时解除游戏窗口的输入法关联，进入文本框时恢复。长按开销低。如果打开聊天时偶尔漏掉首字母，可切换到 Cancel。"
             : "保留输入法关联，没有文本焦点时约每 40 毫秒检查一次，发现拼音就请求取消。适合首键异常时使用，长按时开销较高，拼音可能短暂出现。");
+        if (settings.ProtectiveStop)
+            ImGui.TextWrapped("异常保护已临时停用兼容，未更改已保存的开关。可用 /wetypeime off 保存停用状态。");
         if (settings.SaveFailed)
             ImGui.TextWrapped("设置写入失败。再次选择模式可重试保存。");
 
@@ -117,6 +119,7 @@ internal sealed class SettingsWindow : Window
         {
             ImGui.TextWrapped("用相同画面和时长分别测试 Isolate、Cancel 和停用对照，每组建议重复 2–3 次。取消勾选顶部开关即可测停用对照。表格保留本次加载中各组的最新结果。");
             ImGui.TextWrapped("采样时长 / 样本数显示实际测了多久，以及记录了多少次游戏框架更新间隔。");
+            ImGui.TextWrapped("兼容工作帧表示隔离生效或 Cancel 检测已启用的帧。比例偏低时请确认微信输入法和焦点后重测。");
             ImGui.TextWrapped("更新 P99 表示约 99% 的游戏框架更新间隔不超过这个值。更新最大值表示本轮最慢的一次更新间隔。两项都以毫秒计。");
             ImGui.TextWrapped("达到 25 / 33.33 ms 的次数用于比较尖峰。达到 33.33 ms 的样本也会计入 25 ms 那一行。");
             ImGui.TextWrapped("插件 P99 和插件最大值分别表示兼容逻辑单次耗时的第 99 百分位和最大值，单位是毫秒。");
@@ -137,6 +140,7 @@ internal sealed class SettingsWindow : Window
             ImGui.TableSetupColumn("停用对照");
             ImGui.TableHeadersRow();
             DrawTimingRow("采样时长 / 样本数", settings, static result => $"{result.Duration:F1} s / {result.Count}");
+            DrawTimingRow("兼容工作帧", settings, static result => $"{result.Active} ({(double)result.Active / result.Count:P1})");
             DrawTimingRow("更新 P99（ms）", settings, static result => $"{result.P99:F2}");
             DrawTimingRow("更新最大值（ms）", settings, static result => $"{result.Max:F2}");
             DrawTimingRow("≥25 ms（次）", settings, static result => $"{result.Spikes}");

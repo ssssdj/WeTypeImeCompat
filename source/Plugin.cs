@@ -17,13 +17,14 @@ public sealed class Plugin : IDalamudPlugin
     private const string Command = "/wetypeime";
     private const string ChatTag = "微信输入法";
     private readonly IFramework framework;
+    private readonly Func<bool> canCancel;
     private readonly IClientState client;
     private readonly IChatGui chat;
     private readonly ICommandManager commands;
     private readonly IPluginLog log;
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ProfileReader profile = new();
-    private readonly WindowImeAssociation association = new();
+    private readonly WindowImeAssociation association = new(new WindowsIme());
     private readonly WindowSystem windows = new("WeTypeImeCompat");
     private readonly SettingsWindow settingsWindow;
 
@@ -39,7 +40,8 @@ public sealed class Plugin : IDalamudPlugin
     private string state = "等待焦点检测";
     private bool saveFailed;
     private int positiveSamples, acceptedCancels, rejectedCancels, maxBytes;
-    private bool isolateAttempted;
+    private long nextIsolationCheck;
+    private bool working, protectiveStop;
     private long nextRestore, nextSnapshot;
     private int detachCount, restoreCount;
     private FrameTiming? timing;
@@ -51,13 +53,15 @@ public sealed class Plugin : IDalamudPlugin
         IDalamudPluginInterface pluginInterface)
     {
         this.framework = framework;
+        canCancel = CanCancel;
         this.client = client;
         this.chat = chat;
         this.commands = commands;
         this.log = log;
         this.pluginInterface = pluginInterface;
-        savedConfiguration = LoadConfiguration();
-        (mode, enabled) = PluginConfiguration.Read(savedConfiguration);
+        var loaded = LoadConfiguration();
+        savedConfiguration = saveFailed ? null : loaded;
+        (mode, enabled) = PluginConfiguration.Read(loaded);
         if (!enabled)
             state = "已停用";
         snapshot = ReadSettings();
@@ -70,7 +74,7 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!commands.AddHandler(Command, new CommandInfo(OnCommand)
         {
-            HelpMessage = "打开设置 | status 查看统计 | isolate / cancel 切换模式 | on / off 启停 | perf [秒数] 采样",
+            HelpMessage = "打开设置 | status 查看统计 | debug 输入法标识 | isolate / cancel 切换模式 | on / off 启停 | perf [秒数] 采样",
         }))
             throw new InvalidOperationException("命令 /wetypeime 已被使用。");
         var loadReason = pluginInterface.Reason;
@@ -87,7 +91,12 @@ public sealed class Plugin : IDalamudPlugin
             () => pluginInterface.GetPluginConfig() as PluginConfiguration,
             value => pluginInterface.SavePluginConfig(value),
             message => log.Information(message),
-            ex => log.Error(ex, "WeTypeImeCompat configuration load or migration failed. Using defaults."));
+            ex => log.Error(ex, "WeTypeImeCompat configuration load or migration failed. Using defaults."),
+            ex =>
+            {
+                saveFailed = true;
+                log.Error(ex, "WeTypeImeCompat could not save imported settings. Keeping them in memory.");
+            });
 
     private void OpenSettings() => Interlocked.Exchange(ref windowRequest, 1);
 
@@ -129,6 +138,10 @@ public sealed class Plugin : IDalamudPlugin
                 case "on": ApplySettings(mode, true); break;
                 case "off": ApplySettings(mode, false); break;
                 case "status": PrintStatus(); return;
+                case "debug":
+                    var kind = profile.Read(out var classId, out var profileId);
+                    chat.Print($"TSF {kind} · Class={classId} · Profile={profileId}", ChatTag);
+                    return;
                 case "perf stop": StopTiming("已停止采样。"); return;
                 case "perf": StartTiming(20); return;
                 default:
@@ -136,7 +149,7 @@ public sealed class Plugin : IDalamudPlugin
                         && int.TryParse(argument.AsSpan(5), out var seconds))
                         StartTiming(seconds);
                     else
-                        chat.Print("/wetypeime [status | isolate | cancel | on | off | perf [5–60] | perf stop]", ChatTag);
+                        chat.Print("/wetypeime [status | debug | isolate | cancel | on | off | perf [5–60] | perf stop]", ChatTag);
                     return;
             }
             PrintStatus();
@@ -145,6 +158,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void ApplySettings(ImeMode selected, bool newEnabled)
     {
+        if (protectiveStop && !newEnabled && selected == mode && association.Window == 0)
+            state = "已停用";
         if (selected != mode || newEnabled != enabled || (!newEnabled && association.Window != 0))
         {
             StopTiming("设置已变化，本轮采样已停止。");
@@ -164,11 +179,12 @@ public sealed class Plugin : IDalamudPlugin
             mode = selected;
             enabled = newEnabled;
             state = enabled ? "等待焦点检测" : "已停用";
-            isolateAttempted = false;
+            nextIsolationCheck = 0;
             idleSince = -1;
             nextProfile = nextSample = 0;
         }
 
+        protectiveStop = false;
         SaveSettings();
         PublishSettings();
     }
@@ -256,6 +272,7 @@ public sealed class Plugin : IDalamudPlugin
         if (Volatile.Read(ref disposed))
             return;
 
+        working = false;
         var capture = timing;
         var start = capture != null ? Stopwatch.GetTimestamp() : 0;
         try
@@ -267,9 +284,10 @@ public sealed class Plugin : IDalamudPlugin
         }
         catch (Exception exception)
         {
+            protectiveStop = true;
             enabled = false;
             state = "调用失败，已停用";
-            log.Error(exception, "WeType game input compatibility mode stopped.");
+            log.Error(exception, "WeTypeImeCompat compatibility mode stopped.");
             RestoreAssociation(force: true);
             StopTiming("兼容功能已停用，本轮采样作废。");
         }
@@ -300,7 +318,7 @@ public sealed class Plugin : IDalamudPlugin
             StopTiming("游戏离开前台，本轮采样作废。");
             return;
         }
-        if (!capture.AddFrame(start, elapsed))
+        if (!capture.AddFrame(start, elapsed, working))
             return;
 
         timing = null;
@@ -330,11 +348,11 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PublishSettings() => Volatile.Write(ref snapshot, ReadSettings());
 
-    private SettingsSnapshot ReadSettings() => new(mode, enabled, state, activeProfile, saveFailed,
+    private SettingsSnapshot ReadSettings() => new(mode, enabled, state, activeProfile, saveFailed, protectiveStop,
         positiveSamples, maxBytes, acceptedCancels, rejectedCancels, detachCount, restoreCount,
         association.Window != 0, timing != null, timingNotice, isolateTiming, cancelTiming, offTiming);
 
-    private unsafe void UpdateIme()
+    private void UpdateIme()
     {
         if (!client.IsLoggedIn)
         {
@@ -348,7 +366,7 @@ public sealed class Plugin : IDalamudPlugin
             knownForeground = foreground;
             windowThread = GameWindowThread(foreground);
             gameWindow = windowThread != 0 ? foreground : 0;
-            isolateAttempted = false;
+            nextIsolationCheck = 0;
             idleSince = -1;
             nextProfile = 0;
         }
@@ -358,24 +376,43 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
-        var atk = RaptureAtkModule.Instance();
-        if (atk == null || !ImGuiHelpers.IsImGuiInitialized || ImGui.GetCurrentContext().IsNull)
-        {
-            Suspend("文本焦点未知");
+        if (!CanProcessInput())
             return;
-        }
-        var io = ImGui.GetIO();
-        if (io.IsNull || io.WantTextInput || io.WantCaptureKeyboard || atk->IsTextInputActive())
-        {
-            Suspend("游戏或 Dalamud 正在接收键盘输入");
-            return;
-        }
 
         var now = Environment.TickCount64;
         if (mode == ImeMode.Isolate)
             UpdateIsolation(now);
         else
             UpdateCancel(now);
+    }
+
+    private unsafe bool CanProcessInput()
+    {
+        var atk = RaptureAtkModule.Instance();
+        if (atk == null || !ImGuiHelpers.IsImGuiInitialized || ImGui.GetCurrentContext().IsNull)
+        {
+            Suspend("文本焦点未知");
+            return false;
+        }
+        var io = ImGui.GetIO();
+        if (io.IsNull || io.WantTextInput || io.WantCaptureKeyboard || atk->IsTextInputActive())
+        {
+            Suspend("游戏或 Dalamud 正在接收键盘输入");
+            return false;
+        }
+        return true;
+    }
+
+    private bool CanCancel()
+    {
+        if (!enabled || disposed || !client.IsLoggedIn || profile.Read() != ProfileKind.WeType
+            || NativeIme.GetForegroundWindow() != gameWindow || NativeIme.GetFocus() != gameWindow)
+        {
+            nextProfile = 0;
+            Suspend("取消前输入环境已变化");
+            return false;
+        }
+        return CanProcessInput();
     }
 
     private void UpdateCancel(long now)
@@ -392,12 +429,13 @@ public sealed class Plugin : IDalamudPlugin
             Suspend("当前输入法不是已识别的微信输入法");
             return;
         }
+        working = true;
         state = "微信输入法，正在检测非文本组合串";
         if (now < nextSample)
             return;
         nextSample = now + 40;
 
-        var bytes = NativeIme.ReadComposition(gameWindow, false, out _);
+        var bytes = NativeIme.ReadComposition(gameWindow, null, out _);
         if (bytes > 0)
         {
             positiveSamples++;
@@ -405,14 +443,9 @@ public sealed class Plugin : IDalamudPlugin
         }
         if (now - idleSince < 80 || bytes <= 0)
             return;
-        if (profile.Read() != ProfileKind.WeType || NativeIme.GetForegroundWindow() != gameWindow)
+        if (NativeIme.ReadComposition(gameWindow, canCancel, out var success) > 0 && success.HasValue)
         {
-            nextProfile = 0;
-            return;
-        }
-        if (NativeIme.ReadComposition(gameWindow, true, out var success) > 0)
-        {
-            if (success) acceptedCancels++;
+            if (success.Value) acceptedCancels++;
             else rejectedCancels++;
         }
     }
@@ -430,24 +463,36 @@ public sealed class Plugin : IDalamudPlugin
         }
         if (activeProfile != ProfileKind.WeType)
         {
-            isolateAttempted = false;
+            nextIsolationCheck = 0;
             state = "当前输入法不是已识别的微信输入法";
             RestoreAssociation(force: true);
             return;
         }
 
-        if (isolateAttempted)
+        if (now < nextIsolationCheck)
+        {
+            working = association.Window != 0;
             return;
+        }
+        nextIsolationCheck = now + 1000;
+        var held = association.Window != 0;
+        if (association.StillDetached())
+        {
+            working = true;
+            return;
+        }
+        if (held)
+            restoreCount++;
         if (NativeIme.GetForegroundWindow() != gameWindow || NativeIme.GetFocus() != gameWindow)
         {
             Suspend("前台或键盘焦点已变化");
             return;
         }
 
-        isolateAttempted = true;
         switch (association.Detach(gameWindow))
         {
             case DetachResult.Detached:
+                working = true;
                 detachCount++;
                 state = "微信输入法，已解除 IMM 关联";
                 break;
@@ -455,6 +500,7 @@ public sealed class Plugin : IDalamudPlugin
                 state = "游戏窗口原本无 IMM 关联";
                 break;
             case DetachResult.Failed:
+                protectiveStop = true;
                 enabled = false;
                 state = "解除 IMM 关联失败，已停用";
                 log.Warning("WeTypeImeCompat could not detach the window's IMM association.");
@@ -476,11 +522,12 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Suspend(string reason)
     {
+        working = false;
         idleSince = -1;
         state = reason;
         if (mode == ImeMode.Isolate)
         {
-            isolateAttempted = false;
+            nextIsolationCheck = 0;
             nextProfile = 0;
         }
         RestoreAssociation(force: true);
@@ -510,6 +557,7 @@ public sealed class Plugin : IDalamudPlugin
             if (nextRestore == 0)
                 log.Warning("WeTypeImeCompat could not restore the IMM association. Will retry on the window thread.");
             nextRestore = now + 100;
+            protectiveStop = true;
             enabled = false;
             state = "已停用，正在重试恢复 IMM 关联";
             StopTiming("IMM 关联待恢复，本轮采样作废。");
@@ -533,9 +581,22 @@ public sealed class Plugin : IDalamudPlugin
 
         void Cleanup()
         {
-            if (!RestoreAssociation(force: true))
-                log.Warning("WeTypeImeCompat unloaded with an IMM association pending. Restart the game if input remains unavailable.");
-            profile.Dispose();
+            try
+            {
+                if (!association.Restore(attempts: 3))
+                {
+                    log.Warning("WeTypeImeCompat could not restore IMM after three attempts.");
+                    chat.Print("卸载时未能交还输入法关联。若无法输入中文，请重启游戏。", ChatTag);
+                }
+            }
+            catch (Exception ex)
+            {
+                log.Error(ex, "WeTypeImeCompat unload failed to restore IMM.");
+            }
+            finally
+            {
+                profile.Dispose();
+            }
         }
 
         if (framework.IsInFrameworkUpdateThread)

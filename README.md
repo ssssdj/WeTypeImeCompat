@@ -55,6 +55,7 @@ A Dalamud API 15 plugin for Windows that helps prevent stale WeType composition 
 | 命令 | 作用 |
 | --- | --- |
 | `/wetypeime` | 打开设置 |
+| `/wetypeime debug` | 查看当前输入法的 TSF 类和配置标识，便于排查识别问题 |
 | `/wetypeime status` | 查看状态和运行统计 |
 | `/wetypeime isolate` | 切换到 Isolate 并启用 |
 | `/wetypeime cancel` | 切换到 Cancel 并启用 |
@@ -71,11 +72,15 @@ A Dalamud API 15 plugin for Windows that helps prevent stale WeType composition 
 3. 分别测试 Isolate、Cancel 和停用状态。每组用相同时长测 2–3 次。切出游戏、退出角色或更改模式及启用状态会中止当前采样。
 4. 采样完成后设置窗口自动打开，显示各组最近一次有效结果。完整结果也会写入聊天和 `dalamud.log`。测试结束后记得重新启用所选模式。
 
+先检查「兼容工作帧」占比。它表示插件判定隔离生效或 Cancel 检测启用的样本比例，停用对照应为 0%。启用时比例偏低，请检查输入法和文本焦点后再测。
+
 比较相同时长下的更新间隔 P99、最大值和尖峰次数。P99 表示约 99% 的更新间隔不超过该值。≥25 毫秒和 ≥33.33 毫秒两组计数有重叠。插件更新耗时仅统计兼容逻辑，不含窗口绘制和输入法自身的全部开销。
 
 </details>
 
 ## 常见问题
+
+- **异常停用后怎么办？** 插件会提示临时停用并尝试交还输入法关联。检查输入是否恢复后，可用 `/wetypeime on` 重试，或用 `/wetypeime off` 保存停用状态。
 
 - **打开设置后为何暂停？** Dalamud 可能暂时捕获键盘，关闭设置窗口后再试。
 - **如何卸载？** 先执行 `/wetypeime off`。使用 Isolate 时确认设置中显示「无需交还」，再在 `/xlplugins` 中停用插件。在线安装的版本可直接卸载，本地安装的版本还需在 `/xlsettings` 的「本地插件」中移除 DLL 路径。若输入法关联持续无法恢复，请重启游戏。

@@ -7,6 +7,7 @@
   "Punchline": "减少长按移动键后聊天框中的微信输入法残留拼音",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
+  "CanUnloadAsync": false,
   "LoadPriority": 0,
   "Tags": ["ime", "input", "compatibility"]
 }
