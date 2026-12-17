@@ -28,8 +28,39 @@ internal static class ImeTests
         }
     }
 
+    private static void TestScope()
+    {
+        var weType = new ImeId(new("86598FB9-66A2-463E-B9C2-AEB906D477AD"),
+            new("607FDF85-FCC8-4DBD-A365-41296F980C9C"), 0x804);
+        var other = new ImeId(Guid.NewGuid(), Guid.NewGuid(), 0x804);
+        var legacy = System.Text.Json.JsonSerializer.Deserialize<PluginConfiguration>(
+            """{"Mode":"cancel","Enabled":false}""");
+        var defaults = ScopeSettings.Load(legacy);
+        if (!defaults.Allows(ImeMode.Isolate, weType) || defaults.Allows(ImeMode.Isolate, other))
+            throw new Exception("Legacy defaults");
+        var selected = ScopeSettings.Load(new() { Scope = "selected", SelectedProfiles = ["bad", other.Key, other.Key] });
+        if (selected.Selected.Length != 1 || !selected.Allows(ImeMode.Isolate, other)
+            || selected.Allows(ImeMode.Isolate, other with { Language = 0x409 })
+            || selected.Allows(ImeMode.Isolate, weType)) throw new Exception("Selection");
+        var json = System.Text.Json.JsonSerializer.Serialize(PluginConfiguration.Create(ImeMode.Cancel, false, selected));
+        var saved = System.Text.Json.JsonSerializer.Deserialize<PluginConfiguration>(json);
+        if (PluginConfiguration.Read(saved) != (ImeMode.Cancel, false)
+            || !ScopeSettings.Load(saved).Allows(ImeMode.Isolate, other)) throw new Exception("Round trip");
+        var empty = selected with { Selected = [] };
+        if (empty.Allows(ImeMode.Isolate, weType) || empty.Allows(ImeMode.Isolate, other))
+            throw new Exception("Empty list");
+        var all = ScopeSettings.Load(new() { Scope = "all" });
+        if (!all.Allows(ImeMode.Isolate, other) || !all.Allows(ImeMode.Isolate, weType))
+            throw new Exception("All profiles");
+        foreach (var scope in new[] { defaults, selected, empty, all })
+            if (scope.Allows(ImeMode.Isolate, default) || scope.Allows(ImeMode.Cancel, other)
+                || !scope.Allows(ImeMode.Cancel, weType)) throw new Exception("Scope guard");
+        Console.WriteLine("Scope and settings tests passed");
+    }
+
     internal static void Run()
     {
+        TestScope();
         var ime = new FakeIme();
         var link = new WindowImeAssociation(ime);
         if (link.Detach(1) != DetachResult.MissingContext) throw new Exception("Missing context");

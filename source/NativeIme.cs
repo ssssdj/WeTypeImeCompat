@@ -3,7 +3,25 @@ using System.Runtime.InteropServices;
 
 namespace WeTypeImeCompat;
 
-internal enum ProfileKind { Unknown, WeType, Other }
+internal enum ProfileKind { Unknown, WeType, Other, Keyboard }
+
+internal readonly record struct ImeId(Guid Class, Guid Profile, ushort Language)
+{
+    internal bool Valid => Class != Guid.Empty && Profile != Guid.Empty;
+    internal string Key => $"{Class:D}:{Profile:D}:{Language:X4}";
+
+    internal static bool TryParse(string? key, out ImeId id)
+    {
+        id = default;
+        var parts = key?.Split(':');
+        if (parts?.Length != 3 || !Guid.TryParse(parts[0], out var cls)
+            || !Guid.TryParse(parts[1], out var profile)
+            || !ushort.TryParse(parts[2], System.Globalization.NumberStyles.HexNumber, null, out var lang))
+            return false;
+        id = new(cls, profile, lang);
+        return id.Valid;
+    }
+}
 
 internal sealed unsafe class ProfileReader : IDisposable
 {
@@ -13,11 +31,11 @@ internal sealed unsafe class ProfileReader : IDisposable
     private static readonly Guid ProfileManagerInterface = new("71C6E74C-0F28-11D8-A82A-00065B84435C");
     private nint manager;
 
-    internal ProfileKind Read() => Read(out _, out _);
+    internal ProfileKind Read() => Read(out _);
 
-    internal ProfileKind Read(out Guid classId, out Guid profileId)
+    internal ProfileKind Read(out ImeId id)
     {
-        classId = profileId = Guid.Empty;
+        id = default;
         if (manager == 0)
         {
             if (TF_CreateInputProcessorProfiles(out var profiles) < 0 || profiles == 0)
@@ -38,10 +56,42 @@ internal sealed unsafe class ProfileReader : IDisposable
         InputProfile active = default;
         if (getActiveProfile(manager, &category, &active) != 0)
             return ProfileKind.Unknown;
-        classId = active.Class;
-        profileId = active.Profile;
-        return active.Class == WeTypeClass && active.Profile == WeTypeProfile
-            ? ProfileKind.WeType : ProfileKind.Other;
+        if (active.Type == 2)
+            return ProfileKind.Keyboard;
+        if (active.Type != 1)
+            return ProfileKind.Unknown;
+        id = new(active.Class, active.Profile, active.Language);
+        if (!id.Valid)
+            return ProfileKind.Unknown;
+        return IsWeType(id) ? ProfileKind.WeType : ProfileKind.Other;
+    }
+
+    internal static bool IsWeType(ImeId id) => id.Class == WeTypeClass && id.Profile == WeTypeProfile;
+
+    internal static string Describe(ImeId id)
+    {
+        if (!id.Valid) return "未识别";
+        if (IsWeType(id)) return "微信输入法";
+        var fallback = $"输入法 {id.Profile.ToString("N")[..8]}";
+        if (TF_CreateInputProcessorProfiles(out var profiles) < 0 || profiles == 0)
+            return fallback;
+        nint text = 0;
+        try
+        {
+            // ITfInputProcessorProfiles::GetLanguageProfileDescription (msctf.h).
+            var describe = (delegate* unmanaged[Stdcall]<nint, Guid*, ushort, Guid*, nint*, int>)(*(nint**)profiles)[12];
+            var cls = id.Class;
+            var profile = id.Profile;
+            if (describe(profiles, &cls, id.Language, &profile, &text) != 0 || text == 0)
+                return fallback;
+            var name = Marshal.PtrToStringBSTR(text);
+            return string.IsNullOrWhiteSpace(name) ? fallback : name;
+        }
+        finally
+        {
+            if (text != 0) Marshal.FreeBSTR(text);
+            Marshal.Release(profiles);
+        }
     }
 
     public void Dispose()

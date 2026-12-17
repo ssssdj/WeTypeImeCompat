@@ -5,7 +5,8 @@ using Dalamud.Interface.Windowing;
 
 namespace WeTypeImeCompat;
 
-internal sealed record SettingsSnapshot(ImeMode Mode, bool Enabled, string State, ProfileKind Profile, bool SaveFailed, bool ProtectiveStop,
+internal sealed record SettingsSnapshot(ImeMode Mode, bool Enabled, string State, ScopeSettings Scope,
+    ImeId CurrentId, string CurrentName, string[] SelectedNames, string ScopeNotice, bool SaveFailed, bool ProtectiveStop,
     int PositiveSamples, int MaxBytes, int AcceptedCancels, int RejectedCancels, int Detaches, int Restores,
     bool HoldsAssociation, bool Measuring, string TimingNotice,
     TimingResult? IsolateTiming, TimingResult? CancelTiming, TimingResult? OffTiming);
@@ -15,20 +16,24 @@ internal sealed class SettingsWindow : Window
     private readonly Func<SettingsSnapshot> getSettings;
     private readonly Action<ImeMode> setMode;
     private readonly Action<bool> setEnabled;
+    private readonly Action<ImeScope> setScope;
+    private readonly Action<ImeId, bool> editSelection;
     private readonly Action<int> startTiming;
     private readonly Action stopTiming;
     private int duration = 20;
 
     internal SettingsWindow(Func<SettingsSnapshot> getSettings, Action<ImeMode> setMode, Action<bool> setEnabled,
-        Action<int> startTiming, Action stopTiming)
+        Action<ImeScope> setScope, Action<ImeId, bool> editSelection, Action<int> startTiming, Action stopTiming)
         : base("WeType IME Compat · 设置###WeTypeImeCompatSettings")
     {
         this.getSettings = getSettings;
         this.setMode = setMode;
         this.setEnabled = setEnabled;
+        this.setScope = setScope;
+        this.editSelection = editSelection;
         this.startTiming = startTiming;
         this.stopTiming = stopTiming;
-        Size = new Vector2(665, 655);
+        Size = new Vector2(685, 760);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
@@ -41,19 +46,27 @@ internal sealed class SettingsWindow : Window
     {
         var settings = getSettings();
         var enabled = settings.Enabled;
-        if (ImGui.Checkbox("启用微信输入法兼容", ref enabled))
+        ImGui.TextWrapped("本插件只处理开始输入时残留的按键字母，无法解决输入法自身在输入过程中的问题，如组字、候选词或上屏异常。");
+        ImGui.Spacing();
+        if (ImGui.Checkbox("启用输入法兼容", ref enabled))
             setEnabled(enabled);
         ImGui.SameLine();
         ImGui.TextDisabled(settings.Enabled ? "切换后自动保存" : "已停用，仍可预选模式");
         ImGui.Spacing();
+        ImGui.TextUnformatted("兼容模式");
         if (ImGui.RadioButton("隔离输入法  Isolate（推荐）", settings.Mode == ImeMode.Isolate))
             setMode(ImeMode.Isolate);
         ImGui.SameLine();
         if (ImGui.RadioButton("清理组合串  Cancel", settings.Mode == ImeMode.Cancel))
             setMode(ImeMode.Cancel);
         ImGui.TextWrapped(settings.Mode == ImeMode.Isolate
-            ? "没有文本焦点时临时解除游戏窗口的输入法关联，进入文本框时恢复。长按开销低。如果打开聊天时偶尔漏掉首字母，可切换到 Cancel。"
+            ? "没有文本焦点时临时解除游戏窗口的输入法关联，进入文本框时恢复。长按开销低。使用微信输入法时若漏掉首字母，可切换到 Cancel。"
             : "保留输入法关联，没有文本焦点时约每 40 毫秒检查一次，发现拼音就请求取消。适合首键异常时使用，长按时开销较高，拼音可能短暂出现。");
+        ImGui.Spacing();
+        ImGui.Separator();
+        DrawScope(settings);
+        ImGui.TextWrapped($"当前输入法：{settings.CurrentName}");
+        ImGui.TextWrapped($"当前状态：{settings.State}");
         if (settings.ProtectiveStop)
             ImGui.TextWrapped("异常保护已临时停用兼容，未更改已保存的开关。可用 /wetypeime off 保存停用状态。");
         if (settings.SaveFailed)
@@ -64,13 +77,6 @@ internal sealed class SettingsWindow : Window
         ImGui.TextUnformatted("运行统计");
         ImGui.SameLine();
         ImGui.TextDisabled("切换模式或重载后重新计数");
-        var profile = settings.Profile switch
-        {
-            ProfileKind.WeType => "微信输入法",
-            ProfileKind.Other => "其他输入法",
-            _ => "未识别",
-        };
-        ImGui.TextWrapped($"{settings.State}  ·  最近识别 {profile}");
         if (settings.Mode == ImeMode.Isolate || settings.HoldsAssociation)
         {
             var association = settings.HoldsAssociation ? "暂时持有原关联" : "无需交还";
@@ -85,6 +91,44 @@ internal sealed class SettingsWindow : Window
         ImGui.Spacing();
         ImGui.Separator();
         DrawPerformance(settings);
+    }
+
+    private void DrawScope(SettingsSnapshot settings)
+    {
+        ImGui.TextUnformatted("适用范围");
+        if (settings.Mode == ImeMode.Cancel)
+        {
+            ImGui.TextWrapped("Cancel 仅支持微信输入法。切回 Isolate 后恢复原来的适用范围。");
+            return;
+        }
+
+        var scope = settings.Scope;
+        if (ImGui.RadioButton("仅微信输入法（推荐）", scope.Scope == ImeScope.WeType))
+            setScope(ImeScope.WeType);
+        if (ImGui.RadioButton("指定输入法", scope.Scope == ImeScope.Selected))
+            setScope(ImeScope.Selected);
+        if (ImGui.RadioButton("所有输入法（实验性）", scope.Scope == ImeScope.All))
+            setScope(ImeScope.All);
+
+        if (scope.Scope == ImeScope.All)
+            ImGui.TextWrapped("适用于可识别的 TSF 输入法。若输入异常，请切回仅微信输入法。");
+        if (scope.Scope != ImeScope.Selected) return;
+        ImGui.TextWrapped("切换到目标输入法后点击添加。只处理列表中的输入法，空列表不生效。");
+        if (!settings.CurrentId.Valid)
+            ImGui.TextDisabled("当前没有可添加的输入法");
+        else if (Array.IndexOf(scope.Selected, settings.CurrentId) >= 0)
+            ImGui.TextDisabled("当前输入法已添加");
+        else if (ImGui.Button("添加当前输入法"))
+            editSelection(settings.CurrentId, true);
+        if (settings.ScopeNotice.Length != 0)
+            ImGui.TextWrapped(settings.ScopeNotice);
+        for (var i = 0; i < settings.SelectedNames.Length; i++)
+        {
+            if (ImGui.SmallButton($"移除##ime{i}"))
+                editSelection(scope.Selected[i], false);
+            ImGui.SameLine();
+            ImGui.TextUnformatted(settings.SelectedNames[i]);
+        }
     }
 
     private void DrawPerformance(SettingsSnapshot settings)

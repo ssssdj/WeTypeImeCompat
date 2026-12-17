@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using Dalamud.Bindings.ImGui;
@@ -15,7 +16,7 @@ namespace WeTypeImeCompat;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string Command = "/wetypeime";
-    private const string ChatTag = "微信输入法";
+    private const string ChatTag = "输入法兼容";
     private readonly IFramework framework;
     private readonly Func<bool> canCancel;
     private readonly IClientState client;
@@ -36,7 +37,13 @@ public sealed class Plugin : IDalamudPlugin
     private nint knownForeground, gameWindow;
     private uint windowThread;
     private long nextProfile, nextSample, idleSince = -1;
-    private ProfileKind activeProfile;
+    private ImeId activeId;
+    private bool isolationAllowed;
+    private ScopeSettings scope;
+    private ImeId displayedId;
+    private string displayedName = "未识别";
+    private string[]? selectedNames;
+    private string scopeNotice = "";
     private string state = "等待焦点检测";
     private bool saveFailed;
     private int positiveSamples, acceptedCancels, rejectedCancels, maxBytes;
@@ -60,6 +67,7 @@ public sealed class Plugin : IDalamudPlugin
         this.log = log;
         this.pluginInterface = pluginInterface;
         var loaded = LoadConfiguration();
+        scope = ScopeSettings.Load(loaded);
         savedConfiguration = saveFailed ? null : loaded;
         (mode, enabled) = PluginConfiguration.Read(loaded);
         if (!enabled)
@@ -68,6 +76,8 @@ public sealed class Plugin : IDalamudPlugin
         settingsWindow = new SettingsWindow(() => Volatile.Read(ref snapshot),
             selected => Queue(() => ApplySettings(selected, enabled)),
             value => Queue(() => ApplySettings(mode, value)),
+            value => Queue(() => ChangeScope(scope with { Scope = value })),
+            (id, add) => Queue(() => EditSelection(id, add)),
             seconds => Queue(() => StartTiming(seconds)),
             () => Queue(() => StopTiming("已停止采样。")));
         windows.AddWindow(settingsWindow);
@@ -139,8 +149,8 @@ public sealed class Plugin : IDalamudPlugin
                 case "off": ApplySettings(mode, false); break;
                 case "status": PrintStatus(); return;
                 case "debug":
-                    var kind = profile.Read(out var classId, out var profileId);
-                    chat.Print($"TSF {kind} · Class={classId} · Profile={profileId}", ChatTag);
+                    var kind = profile.Read(out var id);
+                    chat.Print($"TSF {kind} · Class={id.Class} · Profile={id.Profile}", ChatTag);
                     return;
                 case "perf stop": StopTiming("已停止采样。"); return;
                 case "perf": StartTiming(20); return;
@@ -154,6 +164,47 @@ public sealed class Plugin : IDalamudPlugin
             }
             PrintStatus();
         });
+    }
+
+    private void EditSelection(ImeId id, bool add)
+    {
+        if (mode != ImeMode.Isolate || scope.Scope != ImeScope.Selected || !id.Valid)
+            return;
+        if (add)
+        {
+            profile.Read(out var current);
+            if (current != id)
+            {
+                scopeNotice = "输入法已切换，请确认当前输入法后重新添加。";
+                PublishSettings();
+                return;
+            }
+        }
+        if (scope.Selected.Contains(id) == add) return;
+        var list = add ? scope.Selected.Append(id) : scope.Selected.Where(item => item != id);
+        ChangeScope(scope with { Selected = list.ToArray() });
+    }
+
+    private void ChangeScope(ScopeSettings updated)
+    {
+        if (mode != ImeMode.Isolate) return;
+        if (updated != scope)
+        {
+            StopTiming("适用范围已变化，本轮采样已停止。");
+            if (!RestoreAssociation(force: true))
+            {
+                PublishSettings();
+                return;
+            }
+            scope = updated;
+            scopeNotice = "";
+            selectedNames = scope.Selected.Select(ProfileReader.Describe).ToArray();
+            nextProfile = nextIsolationCheck = 0;
+            state = enabled ? "等待焦点检测" : "已停用";
+        }
+        // Changing scope alone must not turn a temporary protection stop into a saved preference.
+        SaveSettings(protectiveStop ? PluginConfiguration.Read(savedConfiguration).Enabled : enabled);
+        PublishSettings();
     }
 
     private void ApplySettings(ImeMode selected, bool newEnabled)
@@ -189,11 +240,13 @@ public sealed class Plugin : IDalamudPlugin
         PublishSettings();
     }
 
-    private void SaveSettings()
+    private void SaveSettings(bool? enabledPreference = null)
     {
-        var updated = PluginConfiguration.Create(mode, enabled);
+        var updated = PluginConfiguration.Create(mode, enabledPreference ?? enabled, scope);
         if (savedConfiguration?.Version == updated.Version
-            && savedConfiguration.Mode == updated.Mode && savedConfiguration.Enabled == updated.Enabled)
+            && savedConfiguration.Mode == updated.Mode && savedConfiguration.Enabled == updated.Enabled
+            && savedConfiguration.Scope == updated.Scope
+            && (savedConfiguration.SelectedProfiles ?? []).SequenceEqual(updated.SelectedProfiles))
         {
             saveFailed = false;
             return;
@@ -215,7 +268,9 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PrintStatus()
     {
-        chat.Print($"{mode} · {state} · 最近识别 {activeProfile} · " +
+        var current = profile.Read(out var id);
+        var name = current == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
+        chat.Print($"{mode} · {state} · 当前输入法 {name} · " +
             $"非文本有组合串 {positiveSamples} 次（最大 {maxBytes} 字节） · " +
             $"取消成功 {acceptedCancels} / 失败 {rejectedCancels} · " +
             $"解除 {detachCount} / 交还 {restoreCount} · " +
@@ -301,6 +356,14 @@ public sealed class Plugin : IDalamudPlugin
             if (now >= nextSnapshot)
             {
                 nextSnapshot = now + 200;
+                // Keep the selector live even when ImGui captures input or compatibility is off.
+                var kind = profile.Read(out var id);
+                if (displayedId != id || !id.Valid)
+                {
+                    displayedId = id;
+                    displayedName = kind == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
+                }
+                selectedNames ??= scope.Selected.Select(ProfileReader.Describe).ToArray();
                 PublishSettings();
             }
         }
@@ -348,7 +411,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PublishSettings() => Volatile.Write(ref snapshot, ReadSettings());
 
-    private SettingsSnapshot ReadSettings() => new(mode, enabled, state, activeProfile, saveFailed, protectiveStop,
+    private SettingsSnapshot ReadSettings() => new(mode, enabled, state, scope, displayedId,
+        displayedName, selectedNames ?? [], scopeNotice, saveFailed, protectiveStop,
         positiveSamples, maxBytes, acceptedCancels, rejectedCancels, detachCount, restoreCount,
         association.Window != 0, timing != null, timingNotice, isolateTiming, cancelTiming, offTiming);
 
@@ -421,10 +485,10 @@ public sealed class Plugin : IDalamudPlugin
             idleSince = now;
         if (now >= nextProfile)
         {
-            activeProfile = profile.Read();
+            profile.Read(out activeId);
             nextProfile = now + 500;
         }
-        if (activeProfile != ProfileKind.WeType)
+        if (!scope.Allows(ImeMode.Cancel, activeId))
         {
             Suspend("当前输入法不是已识别的微信输入法");
             return;
@@ -458,13 +522,20 @@ public sealed class Plugin : IDalamudPlugin
         // The actual TIP can change even if the keyboard layout stays the same.
         if (now >= nextProfile)
         {
-            activeProfile = profile.Read();
+            profile.Read(out var current);
             nextProfile = now + 100;
+            if (activeId != current)
+            {
+                nextIsolationCheck = 0;
+                if (!RestoreAssociation(force: true)) return;
+                activeId = current;
+            }
+            isolationAllowed = scope.Allows(ImeMode.Isolate, current);
         }
-        if (activeProfile != ProfileKind.WeType)
+        if (!isolationAllowed)
         {
             nextIsolationCheck = 0;
-            state = "当前输入法不是已识别的微信输入法";
+            state = "当前输入法不在适用范围内";
             RestoreAssociation(force: true);
             return;
         }
@@ -494,7 +565,7 @@ public sealed class Plugin : IDalamudPlugin
             case DetachResult.Detached:
                 working = true;
                 detachCount++;
-                state = "微信输入法，已解除 IMM 关联";
+                state = "已解除 IMM 关联";
                 break;
             case DetachResult.MissingContext:
                 state = "游戏窗口原本无 IMM 关联";
