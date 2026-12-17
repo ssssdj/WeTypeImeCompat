@@ -72,9 +72,8 @@ internal sealed unsafe class ProfileReader : IDisposable
     {
         if (!id.Valid) return "未识别";
         if (IsWeType(id)) return "微信输入法";
-        var fallback = $"输入法 {id.Profile.ToString("N")[..8]}";
         if (TF_CreateInputProcessorProfiles(out var profiles) < 0 || profiles == 0)
-            return fallback;
+            return string.Empty;
         nint text = 0;
         try
         {
@@ -83,9 +82,8 @@ internal sealed unsafe class ProfileReader : IDisposable
             var cls = id.Class;
             var profile = id.Profile;
             if (describe(profiles, &cls, id.Language, &profile, &text) != 0 || text == 0)
-                return fallback;
-            var name = Marshal.PtrToStringBSTR(text);
-            return string.IsNullOrWhiteSpace(name) ? fallback : name;
+                return string.Empty;
+            return Marshal.PtrToStringBSTR(text);
         }
         finally
         {

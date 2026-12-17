@@ -6,7 +6,7 @@ using Dalamud.Interface.Windowing;
 namespace WeTypeImeCompat;
 
 internal sealed record SettingsSnapshot(ImeMode Mode, bool Enabled, string State, ScopeSettings Scope,
-    ImeId CurrentId, string CurrentName, string[] SelectedNames, string ScopeNotice, bool SaveFailed, bool ProtectiveStop,
+    ProfileLabels Labels, string ScopeNotice, bool SaveFailed, bool ProtectiveStop,
     int PositiveSamples, int MaxBytes, int AcceptedCancels, int RejectedCancels, int Detaches, int Restores,
     bool HoldsAssociation, bool Measuring, string TimingNotice,
     TimingResult? IsolateTiming, TimingResult? CancelTiming, TimingResult? OffTiming);
@@ -71,7 +71,7 @@ internal sealed class SettingsWindow : Window
         if (ImGui.Button("刷新当前输入法"))
             refreshProfile();
         ImGui.SameLine();
-        ImGui.TextWrapped($"上次查询：{settings.CurrentName}");
+        ImGui.TextWrapped($"上次查询：{settings.Labels.Current.Name}");
         DrawScope(settings);
         ImGui.TextWrapped($"当前状态：{settings.State}");
         if (settings.ProtectiveStop)
@@ -121,20 +121,22 @@ internal sealed class SettingsWindow : Window
             ImGui.TextWrapped("适用于可识别的 TSF 输入法。若输入异常，请切回仅微信输入法。");
         if (scope.Scope != ImeScope.Selected) return;
         ImGui.TextWrapped("切换输入法后，请先刷新再添加。只处理列表中的输入法，空列表不生效。");
-        if (!settings.CurrentId.Valid)
+        if (!settings.Labels.Current.Id.Valid)
             ImGui.TextDisabled("当前没有可添加的输入法");
-        else if (Array.IndexOf(scope.Selected, settings.CurrentId) >= 0)
+        else if (Array.IndexOf(scope.Selected, settings.Labels.Current.Id) >= 0)
             ImGui.TextDisabled("当前输入法已添加");
         else if (ImGui.Button("添加当前输入法"))
-            editSelection(settings.CurrentId, true);
+            editSelection(settings.Labels.Current.Id, true);
         if (settings.ScopeNotice.Length != 0)
             ImGui.TextWrapped(settings.ScopeNotice);
-        for (var i = 0; i < settings.SelectedNames.Length; i++)
+        foreach (var entry in settings.Labels.Selected)
         {
-            if (ImGui.SmallButton($"移除##ime{i}"))
-                editSelection(scope.Selected[i], false);
+            if (ImGui.SmallButton(entry.RemoveButton))
+                editSelection(entry.Id, false);
             ImGui.SameLine();
-            ImGui.TextUnformatted(settings.SelectedNames[i]);
+            ImGui.TextUnformatted(entry.Name);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(entry.Id.Key);
         }
     }
 

@@ -40,9 +40,7 @@ public sealed class Plugin : IDalamudPlugin
     private ImeId activeId;
     private bool isolationAllowed;
     private ScopeSettings scope;
-    private ImeId displayedId;
-    private string displayedName = "未识别";
-    private string[]? selectedNames;
+    private ProfileLabels labels = ProfileLabels.Empty;
     private string scopeNotice = "";
     private string state = "等待焦点检测";
     private bool saveFailed;
@@ -169,22 +167,30 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
-    private void RefreshDisplayedProfile()
+    private void ReportProfileError(Exception ex) =>
+        log.Warning(ex, "Could not query the input method for display.");
+
+    private ImeId QueryDisplayedProfile(out string unavailable)
     {
         try
         {
             var kind = profile.Read(out var id);
-            displayedId = id;
-            displayedName = kind == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
-            selectedNames ??= scope.Selected.Select(ProfileReader.Describe).ToArray();
-            scopeNotice = "";
+            unavailable = kind == ProfileKind.Keyboard ? "普通键盘布局" : "未识别";
+            return id;
         }
         catch (Exception ex)
         {
-            displayedId = default;
-            displayedName = "查询失败，请重试";
-            log.Warning(ex, "Could not query the current input method for settings.");
+            ReportProfileError(ex);
+            unavailable = "查询失败，请重试";
+            return default;
         }
+    }
+
+    private void RefreshDisplayedProfile()
+    {
+        var current = QueryDisplayedProfile(out var unavailable);
+        labels = ProfileLabels.Build(current, unavailable, scope.Selected, ProfileReader.Describe, ReportProfileError);
+        scopeNotice = "";
         PublishSettings();
     }
 
@@ -194,10 +200,10 @@ public sealed class Plugin : IDalamudPlugin
             return;
         if (add)
         {
-            profile.Read(out var current);
+            var current = QueryDisplayedProfile(out _);
             if (current != id)
             {
-                scopeNotice = "输入法已切换，请先刷新当前输入法再添加。";
+                scopeNotice = "当前输入法已变化或无法识别，请刷新后再添加。";
                 PublishSettings();
                 return;
             }
@@ -210,6 +216,7 @@ public sealed class Plugin : IDalamudPlugin
     private void ChangeScope(ScopeSettings updated)
     {
         if (mode != ImeMode.Isolate) return;
+        var listChanged = !ReferenceEquals(updated.Selected, scope.Selected);
         if (updated != scope)
         {
             StopTiming("适用范围已变化，本轮采样已停止。");
@@ -220,11 +227,13 @@ public sealed class Plugin : IDalamudPlugin
             }
             scope = updated;
             scopeNotice = "";
-            selectedNames = scope.Selected.Select(ProfileReader.Describe).ToArray();
             nextProfile = nextIsolationCheck = 0;
             state = activation.Enabled ? "等待焦点检测" : "已停用";
         }
         SaveSettings();
+        if (listChanged)
+            labels = ProfileLabels.Build(labels.Current.Id, labels.Current.Name, scope.Selected,
+                ProfileReader.Describe, ReportProfileError);
         PublishSettings();
     }
 
@@ -290,8 +299,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PrintStatus()
     {
-        var current = profile.Read(out var id);
-        var name = current == ProfileKind.Keyboard ? "普通键盘布局" : ProfileReader.Describe(id);
+        var id = QueryDisplayedProfile(out var unavailable);
+        var name = id.Valid ? ProfileLabels.Resolve(id, ProfileReader.Describe, ReportProfileError) : unavailable;
         chat.Print($"{mode} · {state} · 当前输入法 {name} · " +
             $"非文本有组合串 {positiveSamples} 次（最大 {maxBytes} 字节） · " +
             $"取消成功 {acceptedCancels} / 失败 {rejectedCancels} · " +
@@ -424,8 +433,8 @@ public sealed class Plugin : IDalamudPlugin
 
     private void PublishSettings() => Volatile.Write(ref snapshot, ReadSettings());
 
-    private SettingsSnapshot ReadSettings() => new(mode, activation.Enabled, state, scope, displayedId,
-        displayedName, selectedNames ?? [], scopeNotice, saveFailed, activation.Suspended && activation.Requested,
+    private SettingsSnapshot ReadSettings() => new(mode, activation.Enabled, state, scope, labels,
+        scopeNotice, saveFailed, activation.Suspended && activation.Requested,
         positiveSamples, maxBytes, acceptedCancels, rejectedCancels, detachCount, restoreCount,
         association.Window != 0, timing != null, timingNotice, isolateTiming, cancelTiming, offTiming);
 

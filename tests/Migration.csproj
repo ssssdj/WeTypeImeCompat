@@ -7,6 +7,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../source/PluginConfiguration.cs;../source/ConfigurationMigration.cs;../source/NativeIme.cs;../source/FrameTiming.cs" />
+    <Compile Include="../source/PluginConfiguration.cs;../source/ConfigurationMigration.cs;../source/NativeIme.cs;../source/ProfileLabels.cs;../source/FrameTiming.cs" />
   </ItemGroup>
 </Project>

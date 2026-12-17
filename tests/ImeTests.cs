@@ -80,8 +80,45 @@ internal static class ImeTests
         Console.WriteLine("Temporary stop and isolation recheck tests passed");
     }
 
+    private static void TestProfileLabels()
+    {
+        var first = new ImeId(Guid.NewGuid(), Guid.NewGuid(), 0x804);
+        var second = first with { Class = Guid.NewGuid() };
+        var third = first with { Language = 0x409 };
+        ImeId[] selected = [first, second, third];
+        int errors = 0, calls = 0;
+        string Describe(ImeId id)
+        {
+            calls++;
+            if (id == second) throw new InvalidOperationException("Unavailable");
+            return "示例输入法";
+        }
+
+        var initial = ProfileLabels.Build(third, "", selected, Describe, _ => errors++);
+        if (errors != 1 || calls != 3 || initial.Selected[1].Name.Length == 0
+            || !initial.Selected.Select(item => item.Id).SequenceEqual(selected)
+            || initial.Selected.Select(item => item.Name).Distinct().Count() != 3
+            || initial.Current != initial.Selected[2])
+            throw new Exception("Name lookup failure or duplicate label");
+
+        var refreshed = ProfileLabels.Build(default, "查询失败", selected,
+            id => id == first ? "新名称" : id == second ? "已恢复" : "  ", _ => errors++);
+        if (refreshed.Current.Id.Valid || refreshed.Current.Name != "查询失败"
+            || refreshed.Selected[0].Name != "新名称" || refreshed.Selected[1].Name != "已恢复"
+            || string.IsNullOrWhiteSpace(refreshed.Selected[2].Name)
+            || refreshed.Selected[0].RemoveButton != initial.Selected[0].RemoveButton)
+            throw new Exception("Manual refresh or stable removal identity");
+
+        var duplicate = ProfileLabels.Build(third, "", [first], _ => "同名", _ => errors++);
+        if (duplicate.Current.Name == duplicate.Selected[0].Name
+            || duplicate.Current.Name == "同名" || duplicate.Selected[0].Name == "同名")
+            throw new Exception("Unlisted current profile shares a name");
+        Console.WriteLine("Profile label fallback, refresh and identity tests passed");
+    }
+
     internal static void Run()
     {
+        TestProfileLabels();
         TestScope();
         TestActivationAndRecheck();
         var ime = new FakeIme();
