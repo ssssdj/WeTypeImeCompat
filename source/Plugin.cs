@@ -339,7 +339,7 @@ public sealed class Plugin : IDalamudPlugin
         var label = activation.Enabled ? mode.ToString() : "停用对照";
         timingNotice = $"{label} 将在约 5 秒后开始采样，持续 {seconds} 秒。";
         Interlocked.Exchange(ref windowRequest, -1);
-        chat.Print($"{timingNotice} 关闭聊天，固定镜头，面向墙角长按 W 至结束。", ChatTag);
+        chat.Print($"{timingNotice} 关闭文本框，固定镜头，重复相同的字母键操作直至采样结束。", ChatTag);
         PublishSettings();
     }
 

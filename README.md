@@ -1,10 +1,10 @@
 # WeType IME Compat
 
-在 FF14 国服长按 W 移动后，打开聊天框时可能带入一串意外的字母。本插件用于减少这类残留，默认仅对微信输入法生效。
+在 FF14 中用字母键移动角色、施放技能或执行快捷操作时，输入法可能会记下这些字母。之后打开聊天框、搜索框等输入框时，还没开始打字就会出现之前按过的字母。WeType IME Compat 可减少这类残留，默认仅对微信输入法生效。
 
 **功能边界**：只处理开始输入时残留的按键字母，无法解决输入法在输入过程中出现的组字、候选词或上屏问题。
 
-A Dalamud API 15 plugin for Windows that helps prevent stray movement keys from appearing when you start typing in FFXIV.
+A Dalamud API 15 plugin for Windows that helps prevent letter keys used during gameplay from carrying over into FFXIV text fields.
 
 ## 安装
 
@@ -41,11 +41,9 @@ A Dalamud API 15 plugin for Windows that helps prevent stray movement keys from 
 
 输入 `/wetypeime` 打开设置。全新安装默认勾选「启用输入法兼容」，模式为 **Isolate**，适用范围为「仅微信输入法」。启用状态、模式、范围和指定列表会自动保存。
 
-切到微信输入法中文模式，关闭设置和聊天框，按住 W 几秒后松开。按 Enter 打开聊天框，输入 `ni`，检查是否有旧拼音、能否从第一个字母开始组字。如果偶尔漏掉首字母，切换到 **Cancel** 再试。
+切到微信输入法中文模式，关闭设置和文本框，像平时一样使用字母键操作游戏。打开聊天框或搜索框，确认没有带入刚才按过的字母，再输入 `ni` 检查能否从首字母开始组字。如果偶尔漏掉首字母，切换到 **Cancel** 再试。
 
 ## 适用范围
-
-> 此功能已加入开发版，正式版 v0.5.6.0 仍仅支持微信输入法。
 
 打开 `/wetypeime`，选择 **Isolate**，再选择适用范围。窗口打开时会查询一次输入法，结果显示在「上次查询」中。切换输入法后，点击「刷新当前输入法」会同时更新当前输入法和指定列表中的名称。同名项会附带短标识，鼠标悬停在列表名称上可查看完整标识。名称暂时不可用时会显示备用标识，仍可移除该项。后台兼容逻辑仍会自动识别输入法切换，无需手动刷新。
 
@@ -66,7 +64,7 @@ A Dalamud API 15 plugin for Windows that helps prevent stray movement keys from 
 | 模式 | 工作方式 | 设置窗口中的统计 |
 | --- | --- | --- |
 | Isolate（默认） | 非文本操作期间临时解除游戏窗口的 IMM 输入法关联。进入文本框、切出游戏、切换输入法或停用时尝试交还原关联。 | 解除关联次数、交还次数、当前是否持有原关联 |
-| Cancel | 保留关联，约每 40 毫秒检查一次组合串长度。非文本状态持续至少 80 毫秒后，复核输入法并请求取消非空组合串。长按时拼音可能短暂出现。 | 非空采样、取消成功与失败次数 |
+| Cancel | 保留关联，约每 40 毫秒检查一次组合串长度。非文本状态持续至少 80 毫秒后，复核输入法并请求取消非空组合串。拼音可能短暂出现。 | 非空采样、取消成功与失败次数 |
 
 ## 常用命令
 
@@ -79,14 +77,14 @@ A Dalamud API 15 plugin for Windows that helps prevent stray movement keys from 
 | `/wetypeime cancel` | 切换到 Cancel 并启用 |
 | `/wetypeime off` | 停用兼容并尝试交还关联，保留模式选择 |
 | `/wetypeime on` | 重新启用所选模式 |
-| `/wetypeime perf 20` | 开始长按采样，可选 5–60 秒，省略秒数时默认 20 秒 |
+| `/wetypeime perf 20` | 开始性能采样，可选 5–60 秒，省略秒数时默认 20 秒 |
 | `/wetypeime perf stop` | 停止当前采样 |
 
 <details>
-<summary>如何做长按对照测试</summary>
+<summary>如何做性能对照测试</summary>
 
-1. 在人少的区域找一个墙角，贴墙站稳，固定镜头。保持微信输入法中文模式、画质和帧率上限一致。
-2. 在设置中选择模式和时长，点击开始。窗口收起后有约 5 秒准备时间，关闭聊天框，面向墙角按住 W，直到采样完成。
+1. 选择场景稳定的区域并固定镜头。各轮保持输入法、画质和帧率上限一致。对比 Cancel 时请使用微信输入法。
+2. 在设置中选择模式和时长，点击开始。窗口收起后有约 5 秒准备时间，关闭文本框，重复相同的字母键操作，直到采样完成。
 3. 分别测试 Isolate、Cancel 和停用状态。每组用相同时长测 2–3 次。切出游戏、退出角色或更改模式及启用状态会中止当前采样。
 4. 采样完成后设置窗口自动打开，显示各组最近一次有效结果。完整结果也会写入聊天和 `dalamud.log`。测试结束后记得重新启用所选模式。
 

@@ -1,6 +1,7 @@
 using System;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.Colors;
 using Dalamud.Interface.Windowing;
 
 namespace WeTypeImeCompat;
@@ -35,7 +36,7 @@ internal sealed class SettingsWindow : Window
         this.editSelection = editSelection;
         this.startTiming = startTiming;
         this.stopTiming = stopTiming;
-        Size = new Vector2(685, 760);
+        Size = new Vector2(685, 610);
         SizeCondition = ImGuiCond.FirstUseEver;
         SizeConstraints = new WindowSizeConstraints
         {
@@ -46,44 +47,97 @@ internal sealed class SettingsWindow : Window
 
     public override void OnOpen() => refreshProfile();
 
+    public override void PreDraw()
+    {
+        var em = ImGui.GetFontSize();
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(em, em * 0.8f));
+    }
+
+    public override void PostDraw() => ImGui.PopStyleVar();
+
     public override void Draw()
     {
         var settings = getSettings();
+        var em = ImGui.GetFontSize();
+        ImGui.PushStyleVar(ImGuiStyleVar.ItemSpacing, new Vector2(em * 0.8f, em * 0.45f));
+        ImGui.PushStyleVar(ImGuiStyleVar.FramePadding, new Vector2(em * 0.55f, em * 0.25f));
+        ImGui.PushStyleVar(ImGuiStyleVar.CellPadding, new Vector2(em * 0.4f, em * 0.25f));
+        try
+        {
+            DrawStatus(settings);
+            ImGui.Spacing();
+            if (!ImGui.BeginTabBar("##settingsTabs")) return;
+            try
+            {
+                if (ImGui.BeginTabItem("兼容设置"))
+                {
+                    try { DrawCompatibility(settings); }
+                    finally { ImGui.EndTabItem(); }
+                }
+                if (ImGui.BeginTabItem("性能测试"))
+                {
+                    try { DrawPerformance(settings); }
+                    finally { ImGui.EndTabItem(); }
+                }
+            }
+            finally { ImGui.EndTabBar(); }
+        }
+        finally { ImGui.PopStyleVar(3); }
+    }
+
+    private static void DrawSection(string title)
+    {
+        ImGui.Separator();
+        ImGui.TextColored(ImGuiColors.DalamudYellow, title);
+    }
+
+    private static void SameLineIfFits(float width)
+    {
+        if (ImGui.GetItemRectSize().X + ImGui.GetStyle().ItemSpacing.X + width <= ImGui.GetContentRegionAvail().X)
+            ImGui.SameLine();
+    }
+
+    private void DrawStatus(SettingsSnapshot settings)
+    {
         var enabled = settings.Enabled;
-        ImGui.TextWrapped("本插件只处理开始输入时残留的按键字母，无法解决输入法自身在输入过程中的问题，如组字、候选词或上屏异常。");
-        ImGui.Spacing();
         if (ImGui.Checkbox("启用输入法兼容", ref enabled))
             setEnabled(enabled);
-        ImGui.SameLine();
-        ImGui.TextDisabled(settings.Enabled ? "切换后自动保存" : "已停用，仍可预选模式");
-        ImGui.Spacing();
-        ImGui.TextUnformatted("兼容模式");
-        if (ImGui.RadioButton("隔离输入法  Isolate（推荐）", settings.Mode == ImeMode.Isolate))
-            setMode(ImeMode.Isolate);
-        ImGui.SameLine();
-        if (ImGui.RadioButton("清理组合串  Cancel", settings.Mode == ImeMode.Cancel))
-            setMode(ImeMode.Cancel);
-        ImGui.TextWrapped(settings.Mode == ImeMode.Isolate
-            ? "没有文本焦点时临时解除游戏窗口的输入法关联，进入文本框时恢复。长按开销低。使用微信输入法时若漏掉首字母，可切换到 Cancel。"
-            : "保留输入法关联，没有文本焦点时约每 40 毫秒检查一次，发现拼音就请求取消。适合首键异常时使用，长按时开销较高，拼音可能短暂出现。");
-        ImGui.Spacing();
-        ImGui.Separator();
-        if (ImGui.Button("刷新当前输入法"))
-            refreshProfile();
-        ImGui.SameLine();
-        ImGui.TextWrapped($"上次查询：{settings.Labels.Current.Name}");
-        DrawScope(settings);
+        var hint = settings.Enabled ? "更改自动保存" : "已停用，仍可预选模式";
+        SameLineIfFits(ImGui.CalcTextSize(hint).X);
+        ImGui.TextDisabled(hint);
         ImGui.TextWrapped($"当前状态：{settings.State}");
         if (settings.ProtectiveStop)
             ImGui.TextWrapped("异常保护已临时停用兼容，未更改已保存的开关。可用 /wetypeime off 保存停用状态。");
         if (settings.SaveFailed)
             ImGui.TextWrapped("设置写入失败。再次选择模式可重试保存。");
+    }
+
+    private void DrawCompatibility(SettingsSnapshot settings)
+    {
+        ImGui.Spacing();
+        ImGui.TextWrapped("减少游戏操作时按下的字母被带入聊天框或其他输入框的情况。无法解决输入法本身的组字、候选词或上屏问题。");
+        ImGui.Spacing();
+        DrawSection("兼容模式");
+        if (ImGui.RadioButton("隔离输入法  Isolate（推荐）", settings.Mode == ImeMode.Isolate))
+            setMode(ImeMode.Isolate);
+        const string cancel = "清理组合串  Cancel";
+        SameLineIfFits(ImGui.GetFrameHeight() + ImGui.GetStyle().ItemInnerSpacing.X + ImGui.CalcTextSize(cancel).X);
+        if (ImGui.RadioButton(cancel, settings.Mode == ImeMode.Cancel))
+            setMode(ImeMode.Cancel);
+        ImGui.TextWrapped(settings.Mode == ImeMode.Isolate
+            ? "离开文本框时临时解除输入法关联，进入时恢复。微信输入法若漏掉首字母，可改用 Cancel。"
+            : "保留输入法关联，离开文本框后约每 40 毫秒检查并尝试取消拼音。拼音可能短暂出现。");
+        ImGui.Spacing();
+        DrawSection("适用范围");
+        if (ImGui.Button("刷新当前输入法"))
+            refreshProfile();
+        var profile = $"上次查询：{settings.Labels.Current.Name}";
+        SameLineIfFits(ImGui.CalcTextSize(profile).X);
+        ImGui.TextWrapped(profile);
+        DrawScope(settings);
 
         ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.TextUnformatted("运行统计");
-        ImGui.SameLine();
-        ImGui.TextDisabled("切换模式或重载后重新计数");
+        DrawSection("运行统计");
         if (settings.Mode == ImeMode.Isolate || settings.HoldsAssociation)
         {
             var association = settings.HoldsAssociation ? "暂时持有原关联" : "无需交还";
@@ -95,14 +149,11 @@ internal sealed class SettingsWindow : Window
             ImGui.TextWrapped($"取消成功 {settings.AcceptedCancels} 次  /  失败 {settings.RejectedCancels} 次");
         }
 
-        ImGui.Spacing();
-        ImGui.Separator();
-        DrawPerformance(settings);
+        ImGui.TextDisabled("切换模式或重载后重新计数");
     }
 
     private void DrawScope(SettingsSnapshot settings)
     {
-        ImGui.TextUnformatted("适用范围");
         if (settings.Mode == ImeMode.Cancel)
         {
             ImGui.TextWrapped("Cancel 仅支持微信输入法。切回 Isolate 后恢复原来的适用范围。");
@@ -134,7 +185,7 @@ internal sealed class SettingsWindow : Window
             if (ImGui.SmallButton(entry.RemoveButton))
                 editSelection(entry.Id, false);
             ImGui.SameLine();
-            ImGui.TextUnformatted(entry.Name);
+            ImGui.TextWrapped(entry.Name);
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(entry.Id.Key);
         }
@@ -142,9 +193,9 @@ internal sealed class SettingsWindow : Window
 
     private void DrawPerformance(SettingsSnapshot settings)
     {
-        ImGui.TextUnformatted("性能测试");
-        ImGui.TextWrapped("找个人少的墙角，让角色贴墙站好，固定镜头。各轮保持相同的画质、帧率上限和采样时长，微信输入法保持中文。");
-        ImGui.TextWrapped("点击开始后窗口会收起。请在 5 秒内关闭聊天框，面向墙角按住 W。采样完成后窗口会自动打开。期间避免转动镜头、打开菜单或切出游戏。");
+        ImGui.Spacing();
+        ImGui.TextWrapped("选择场景稳定的区域，固定镜头。各轮使用相同的输入法、按键操作、画质、帧率上限和采样时长。");
+        ImGui.TextWrapped("点击开始后窗口会收起。请在 5 秒内关闭文本框，然后重复相同的游戏字母键操作。采样完成后窗口会自动打开。期间避免转动镜头、打开菜单或切出游戏。");
         ImGui.Spacing();
         if (settings.Measuring)
         {
@@ -155,8 +206,9 @@ internal sealed class SettingsWindow : Window
         {
             ImGui.SetNextItemWidth(ImGui.GetFontSize() * 9);
             ImGui.SliderInt("时长（秒）", ref duration, 5, 60, "%d", ImGuiSliderFlags.AlwaysClamp);
-            ImGui.SameLine();
-            if (ImGui.Button(settings.Enabled ? $"开始测试 {settings.Mode}" : "开始测试停用对照"))
+            var start = settings.Enabled ? $"开始测试 {settings.Mode}" : "开始测试停用对照";
+            SameLineIfFits(ImGui.CalcTextSize(start).X + 2 * ImGui.GetStyle().FramePadding.X);
+            if (ImGui.Button(start))
                 startTiming(duration);
         }
 
@@ -164,11 +216,14 @@ internal sealed class SettingsWindow : Window
             ImGui.TextWrapped(settings.TimingNotice);
 
         ImGui.Spacing();
-        ImGui.TextUnformatted("各模式最近一次结果");
-        DrawTimingTable(settings);
+        DrawSection("各模式最近一次结果");
+        if (settings.IsolateTiming == null && settings.CancelTiming == null && settings.OffTiming == null)
+            ImGui.TextDisabled("完成首次测试后，这里将显示对照表。");
+        else
+            DrawTimingTable(settings);
 
         ImGui.Spacing();
-        if (ImGui.CollapsingHeader("如何对照和解读结果", ImGuiTreeNodeFlags.DefaultOpen))
+        if (ImGui.CollapsingHeader("如何对照和解读结果"))
         {
             ImGui.TextWrapped("用相同画面和时长分别测试 Isolate、Cancel 和停用对照，每组建议重复 2–3 次。取消勾选顶部开关即可测停用对照。表格保留本次加载中各组的最新结果。");
             ImGui.TextWrapped("采样时长 / 样本数显示实际测了多久，以及记录了多少次游戏框架更新间隔。");
@@ -208,12 +263,12 @@ internal sealed class SettingsWindow : Window
     {
         ImGui.TableNextRow();
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(label);
+        ImGui.TextWrapped(label);
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(settings.IsolateTiming is { } isolate ? format(isolate) : "—");
+        ImGui.TextWrapped(settings.IsolateTiming is { } isolate ? format(isolate) : "—");
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(settings.CancelTiming is { } cancel ? format(cancel) : "—");
+        ImGui.TextWrapped(settings.CancelTiming is { } cancel ? format(cancel) : "—");
         ImGui.TableNextColumn();
-        ImGui.TextUnformatted(settings.OffTiming is { } off ? format(off) : "—");
+        ImGui.TextWrapped(settings.OffTiming is { } off ? format(off) : "—");
     }
 }
