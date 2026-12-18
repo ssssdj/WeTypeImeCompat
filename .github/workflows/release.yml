@@ -6,7 +6,7 @@ on:
         description: Four-part version
         type: string
         required: true
-        default: '0.5.7.0'
+        default: '0.5.8.0'
 
 permissions: {}
 concurrency:

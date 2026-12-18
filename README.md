@@ -18,6 +18,8 @@ A Dalamud API 15 plugin for Windows that helps prevent letter keys used during g
 
 ### 在线安装（推荐）
 
+已安装 v0.5.7.0 的用户可直接更新到 v0.5.8.0，更新后插件管理页会使用新版图标和说明。
+
 1. 在游戏聊天框输入 `/xlsettings`，打开「插件 → 自定义插件仓库」。
 2. 粘贴以下地址，点击「＋」，确认已勾选并保存。仓库只需添加一次。
 
