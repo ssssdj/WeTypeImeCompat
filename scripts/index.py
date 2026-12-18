@@ -74,7 +74,7 @@ if __name__ == "__main__":
         manifest = json.loads(package.read(NAME + ".json"))
     entry = {key: manifest[key] for key in (
         "Author Name InternalName AssemblyVersion DalamudApiLevel ApplicableVersion "
-        "Punchline Description RepoUrl").split()}
+        "Punchline Description RepoUrl IconUrl").split()}
     entry.update(DownloadLinkInstall=url, DownloadLinkUpdate=url,
                  LastUpdate=int(datetime.fromisoformat(release["published_at"].replace("Z", "+00:00")).timestamp()))
     sync(entry)
